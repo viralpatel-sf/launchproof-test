@@ -71,6 +71,11 @@ def render_error(workspace: str, message: str) -> str:
             f"{code(message)}\n\nThe merge stays blocked until this is fixed.\n")
 
 
+def render_no_changes(workspace: str) -> str:
+    return (f"{marker(workspace)}\n## ✅ No Terraform changes to check\n\n"
+            "This pull request no longer changes any Terraform, so the earlier result does not apply.\n")
+
+
 def _problem(finding: Finding) -> str:
     text = html.escape(finding.reason)
     if finding.status is Status.CONFLICT and finding.actual:
