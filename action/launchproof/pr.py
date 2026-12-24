@@ -18,7 +18,8 @@ from .rules import BLOCKING, PlanError, Status, evaluate
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="launchproof.pr")
-    parser.add_argument("--plan", required=True)
+    parser.add_argument("--plan", default="")
+    parser.add_argument("--no-changes", default="false", help="true when the pull request has no Terraform changes")
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--config", default=".launchproof.toml", help="path from the repository root")
     parser.add_argument("--costs", default="", help="optional Infracost breakdown JSON")
@@ -34,6 +35,16 @@ def main(argv: list[str] | None = None) -> int:
     except (KeyError, TypeError, OSError, ValueError) as error:
         print(f"launchproof: this must run on a pull_request event: {error!r}", file=sys.stderr)
         return 2
+
+    if args.no_changes == "true":
+        # An earlier commit may have failed; do not leave that comment standing.
+        try:
+            github.upsert_comment(number, comment.marker(args.workspace),
+                                  comment.render_no_changes(args.workspace), create=False)
+        except GitHubError as error:
+            print(f"launchproof: could not update the comment: {error}", file=sys.stderr)
+        print("No Terraform changes, so there is nothing to check.")
+        return 0
 
     try:
         body, exit_code = _check(args, github, number, head, base)
@@ -68,6 +79,8 @@ def _check(args: argparse.Namespace, github: GitHub, number: int, head: str, bas
         notes.append("This pull request edits the config file. The check used the version on the base branch.")
     deal = config.parse(text, args.workspace)
 
+    if not args.plan:
+        raise ValueError("no plan file was given")
     with open(args.plan, encoding="utf-8") as handle:
         report = evaluate(json.load(handle), deal.expected)
     blocking = report.with_status(*BLOCKING)

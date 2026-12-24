@@ -20,13 +20,14 @@ class GitHub:
         self._base = f"{api_url.rstrip('/')}/repos/{repository}"
         self._token = token
 
-    def upsert_comment(self, pull: int, marker: str, body: str) -> None:
+    def upsert_comment(self, pull: int, marker: str, body: str, create: bool = True) -> None:
         for comment in self._pages(f"/issues/{pull}/comments"):
             # Only bots: a person could paste our marker to have their comment overwritten.
             if (comment.get("user") or {}).get("type") == "Bot" and (comment.get("body") or "").startswith(marker):
                 self._call("PATCH", f"/issues/comments/{comment['id']}", {"body": body})
                 return
-        self._call("POST", f"/issues/{pull}/comments", {"body": body})
+        if create:
+            self._call("POST", f"/issues/{pull}/comments", {"body": body})
 
     def suggest(self, pull: int, commit: str, items: list[Suggestion]) -> int:
         """Posts new suggestions. Returns how many are now on the pull request."""
