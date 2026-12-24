@@ -32,6 +32,14 @@ class Deal:
     expected: ExpectedTag
 
 
+def workspaces(text: str) -> list[str]:
+    try:
+        found = tomllib.loads(text).get("workspaces")
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"the config file is not valid TOML: {error}") from None
+    return sorted(found) if isinstance(found, dict) else []
+
+
 def parse(text: str, workspace: str) -> Deal:
     try:
         data = tomllib.loads(text)

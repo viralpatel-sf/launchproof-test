@@ -19,6 +19,7 @@ class GitHub:
     def __init__(self, api_url: str, repository: str, token: str) -> None:
         self._base = f"{api_url.rstrip('/')}/repos/{repository}"
         self._token = token
+        self.repository = repository
 
     def upsert_comment(self, pull: int, marker: str, body: str, create: bool = True) -> None:
         for comment in self._pages(f"/issues/{pull}/comments"):
@@ -28,6 +29,28 @@ class GitHub:
                 return
         if create:
             self._call("POST", f"/issues/{pull}/comments", {"body": body})
+
+    def comment(self, pull: int, body: str) -> None:
+        self._call("POST", f"/issues/{pull}/comments", {"body": body})
+
+    def merged_pull(self, commit: str) -> int | None:
+        """The merged pull request that brought in this commit."""
+        merged = [p["number"] for p in self._pages(f"/commits/{commit}/pulls") if p.get("merged_at")]
+        return max(merged, default=None)
+
+    def failing_pulls(self, markers: dict[str, str]) -> dict[str, list[int]]:
+        """Open pull requests whose latest LaunchProof result blocks, by workspace."""
+        failing: dict[str, list[int]] = {name: [] for name in markers}
+        for pull in self._pages("/pulls", "state=open&"):
+            for comment in self._pages(f"/issues/{pull['number']}/comments"):
+                body = comment.get("body") or ""
+                if (comment.get("user") or {}).get("type") != "Bot":
+                    continue
+                for name, marker in markers.items():
+                    if body.startswith((f"{marker}\n<!-- launchproof-result:fail -->",
+                                        f"{marker}\n<!-- launchproof-result:error -->")):
+                        failing[name].append(pull["number"])
+        return failing
 
     def suggest(self, pull: int, commit: str, items: list[Suggestion]) -> int:
         """Posts new suggestions. Returns how many are now on the pull request."""
@@ -42,10 +65,10 @@ class GitHub:
                     "body": body, "commit_id": commit, "path": item.path, "line": item.line, "side": "RIGHT"})
         return len(items)
 
-    def _pages(self, path: str) -> Iterator[dict]:
+    def _pages(self, path: str, query: str = "") -> Iterator[dict]:
         page = 1
         while True:
-            batch = self._call("GET", f"{path}?per_page=100&page={page}")
+            batch = self._call("GET", f"{path}?{query}per_page=100&page={page}")
             yield from batch
             if len(batch) < 100:
                 return

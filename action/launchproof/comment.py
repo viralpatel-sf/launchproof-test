@@ -18,11 +18,16 @@ def marker(workspace: str) -> str:
     return f"<!-- launchproof:{hashlib.sha256(workspace.encode()).hexdigest()[:16]} -->"
 
 
-def code(text: object) -> str:
+def result_marker(result: str) -> str:
+    """Lets the overview read the result without parsing the text."""
+    return f"<!-- launchproof-result:{result} -->"
+
+
+def code(text: object, limit: int = MAX_TEXT) -> str:
     """Safe inside a Markdown table: no HTML, mentions, links or column breaks."""
     clean = " ".join(str(text).split())
-    if len(clean) > MAX_TEXT:
-        clean = clean[:MAX_TEXT] + "…"
+    if len(clean) > limit:
+        clean = clean[:limit] + "…"
     escaped = "".join(f"&#{ord(c)};" if c in "|`*_[]\\~@#:<>&\"'" else c for c in clean)
     return f"<code>{escaped}</code>"
 
@@ -30,7 +35,7 @@ def code(text: object) -> str:
 def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 0,
            notes: tuple[str, ...] = ()) -> str:
     blocking = report.with_status(*BLOCKING)
-    lines = [marker(deal.workspace)]
+    lines = [marker(deal.workspace), result_marker(report.result)]
     if blocking:
         lost = any(f.lost for f in blocking)
         lines.append("## ❌ Merge blocked: this change "
@@ -67,12 +72,12 @@ def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 
 
 
 def render_error(workspace: str, message: str) -> str:
-    return (f"{marker(workspace)}\n## ❌ The AWS credit tag could not be checked\n\n"
+    return (f"{marker(workspace)}\n{result_marker('error')}\n## ❌ The AWS credit tag could not be checked\n\n"
             f"{code(message)}\n\nThe merge stays blocked until this is fixed.\n")
 
 
 def render_no_changes(workspace: str) -> str:
-    return (f"{marker(workspace)}\n## ✅ No Terraform changes to check\n\n"
+    return (f"{marker(workspace)}\n{result_marker('none')}\n## ✅ No Terraform changes to check\n\n"
             "This pull request no longer changes any Terraform, so the earlier result does not apply.\n")
 
 

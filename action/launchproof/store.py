@@ -1,0 +1,95 @@
+"""Approval records and history in a private S3 bucket (N6).
+
+Records are not kept in GitHub comments, because anyone with write access to
+the repository can edit those.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+
+class Conflict(RuntimeError):
+    """Someone else changed the record first."""
+
+
+class Store:
+    def __init__(self, s3: Any, bucket: str, repository: str, pull: int) -> None:
+        self._s3, self._bucket = s3, bucket
+        self._prefix = f"launchproof/{repository}/{pull}"
+
+    def load(self, workspace: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+        from botocore.exceptions import ClientError
+        try:
+            reply = self._s3.get_object(Bucket=self._bucket, Key=self._key(workspace))
+        except ClientError as error:
+            if error.response["Error"]["Code"] in ("NoSuchKey", "404"):
+                return None, None
+            raise
+        return json.loads(reply["Body"].read()), reply["ETag"]
+
+    def save(self, record: dict[str, Any], etag: Optional[str]) -> str:
+        """Writes only if the record is still the one that was read."""
+        from botocore.exceptions import ClientError
+        condition = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
+        try:
+            return self._s3.put_object(Bucket=self._bucket, Key=self._key(record["workspace"]),
+                                       Body=json.dumps(record).encode(), ContentType="application/json",
+                                       **condition)["ETag"]
+        except ClientError as error:
+            if error.response["Error"]["Code"] in ("PreconditionFailed", "ConditionalRequestConflict", "412", "409"):
+                raise Conflict("the approval record changed at the same time") from None
+            raise
+
+    def log(self, event: str, person: str, **details: Any) -> None:
+        now = datetime.now(timezone.utc)
+        entry = {"time": now.isoformat(), "event": event, "person": person, **details}
+        self._s3.put_object(Bucket=self._bucket, ContentType="application/json", IfNoneMatch="*",
+                            Key=f"{self._prefix}/log/{now:%Y%m%dT%H%M%S%f}-{uuid.uuid4().hex[:8]}.json",
+                            Body=json.dumps(entry).encode())
+
+    def _key(self, workspace: str) -> str:
+        from urllib.parse import quote
+        return f"{self._prefix}/{quote(workspace, safe='')}/current.json"
+
+
+class Deals:
+    """What the overview needs to know about each deal, from every repository
+    that shares the bucket."""
+
+    _PREFIX = "launchproof-overview/"
+
+    def __init__(self, s3: Any, bucket: str) -> None:
+        self._s3, self._bucket = s3, bucket
+
+    def save_deploy(self, repository: str, deal: Any, pull: int, evidence: dict[str, Any]) -> None:
+        self._save(repository, deal.workspace, "deploy", {
+            "pull": pull, "deployed_at": evidence["deployed_at"],
+            "results": [r["result"] for r in evidence["resources"]]})
+
+    def save_check(self, repository: str, deal: Any, failing: list[int], checked_at: str) -> None:
+        self._save(repository, deal.workspace, "check", {
+            "repository": repository, "workspace": deal.workspace, "opportunity_id": deal.opportunity_id,
+            "account_id": deal.customer_account_id, "failing": failing, "checked_at": checked_at})
+
+    def load(self) -> list[dict[str, Any]]:
+        """One entry per checked workspace, with its last deploy if there is one."""
+        files: dict[str, dict[str, Any]] = {}
+        token: dict[str, str] = {}
+        while True:
+            page = self._s3.list_objects_v2(Bucket=self._bucket, Prefix=self._PREFIX, **token)
+            for item in page.get("Contents") or []:
+                folder, _, name = item["Key"].rpartition("/")
+                body = self._s3.get_object(Bucket=self._bucket, Key=item["Key"])["Body"].read()
+                files.setdefault(folder, {})[name] = json.loads(body)
+            if not page.get("IsTruncated"):
+                break
+            token = {"ContinuationToken": page["NextContinuationToken"]}
+        return [{**f["check.json"], "deploy": f.get("deploy.json")} for _, f in sorted(files.items()) if "check.json" in f]
+
+    def _save(self, repository: str, workspace: str, name: str, data: dict[str, Any]) -> None:
+        from urllib.parse import quote
+        self._s3.put_object(Bucket=self._bucket, Body=json.dumps(data).encode(), ContentType="application/json",
+                            Key=f"{self._PREFIX}{repository}/{quote(workspace, safe='')}/{name}.json")

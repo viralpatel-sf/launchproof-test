@@ -1,0 +1,86 @@
+# LaunchProof
+
+Blocks a pull request when its Terraform change would lose the AWS attribution tag for a deal. The result comes from fixed rules only: no AWS calls, no AI, and no dependencies beyond Python 3.11+. After the deploy, it asks a person to approve the Partner Central update.
+
+## Set up the pull request check
+
+1. Copy `examples/launchproof.toml` to `.launchproof.toml` in the root of your Terraform repository and fill in the deal.
+2. Copy `examples/launchproof.yml` to `.github/workflows/launchproof.yml`. Replace `YOUR-ORG/launchproof@COMMIT-SHA` and set the Terraform folder and workspace.
+3. Add a repository variable, `LAUNCHPROOF_PLAN_ROLE_ARN`, with a **read-only** AWS role that GitHub Actions can assume through OIDC.
+4. Open a pull request to see the check run. Then make **LaunchProof** a required status check on the main branch. Until you do, it reports problems but does not block merges.
+5. Require code-owner review for `.launchproof.toml` and `.github/workflows/`, because a pull request can edit its own workflow.
+
+The check always uses the config file from the base branch, so a pull request cannot change the tag it is tested against. Pull requests from forks stay blocked, because they get no AWS credentials.
+
+When a pull request deletes the tag line, LaunchProof leaves a GitHub suggestion that puts it back. In other cases, the comment has a snippet to copy. A different existing value is never changed.
+
+For spend at risk, pass an Infracost breakdown JSON file as the action's `costs` input. Without it, the comment says "not available".
+
+## Set up the launch job
+
+After a deploy, LaunchProof reads the live tags back, asks the Partner Central agent to propose moving the deal to Launched, and posts the proposal on the merged pull request. Nothing changes until the deal owner replies. **It uses the Sandbox catalog only.**
+
+```
+/launchproof approve CODE
+/launchproof reject CODE optional reason
+/launchproof correct CODE what should be different
+```
+
+The code belongs to one exact proposal. If the deal changes or the agent's 47-hour window passes, LaunchProof posts a new proposal instead of acting on an old reply. A correction also produces a new proposal, which needs its own approval.
+
+1. Copy `examples/launchproof-deploy.yml` and `examples/launchproof-approve.yml` to `.github/workflows/`, and replace `YOUR-ORG` and `COMMIT-SHA`.
+2. Create a private S3 bucket in the partner account for approval records.
+3. Create two AWS roles that GitHub Actions can assume through OIDC, and add these repository variables:
+
+| Variable | Value |
+|---|---|
+| `LAUNCHPROOF_DEPLOY_ROLE_ARN` | Role in the customer's account. Your deploy permissions plus `tag:GetResources` |
+| `LAUNCHPROOF_PARTNER_ROLE_ARN` | Role in the partner account. `partnercentral:GetOpportunity` and `partnercentral:UpdateOpportunity`, limited to the Sandbox catalog, plus `s3:GetObject`, `s3:PutObject` and `s3:ListBucket` on the records bucket |
+| `LAUNCHPROOF_STATE_BUCKET` | Name of the records bucket |
+
+Limit the partner role's trust policy to workflows on the main branch, so that a pull request cannot use it. AWS documents an upload bucket for production only, so by default the evidence goes in the message to the agent. Set the action's `upload-bucket` input to attach it as a file instead.
+
+Some resource types cannot be read by AWS's tagging API. The evidence lists them as "not verified".
+
+## Set up the deals overview
+
+One page lists every open sandbox deal as covered, at risk or missing an account ID, with a link to its pull request. Deals that no deploy has confirmed yet are listed separately, never as covered.
+
+1. Copy `examples/launchproof-overview.yml` to `.github/workflows/` in each linked repository. Repositories that share the records bucket appear on the same page.
+2. Add `partnercentral:ListOpportunities` to the partner role.
+3. Run the workflow, then open `deals.html` from the run's artifacts. It also runs every weekday morning.
+
+The page holds deal and customer names, so keep these repositories private when you move beyond the sandbox.
+
+## Check a plan by hand
+
+```bash
+terraform plan -out=plan.bin
+terraform show -json plan.bin | python3 -m launchproof --value ra-abc123def4567
+```
+
+Use `--key` for a different tag key and `--json` for the full report. Exit codes: `0` pass or warn, `1` fail, `2` the plan could not be checked.
+
+| Status | Meaning | Blocks |
+|---|---|---|
+| covered | The expected tag is present | No |
+| missing | The tag is absent, or this change removes it | Yes |
+| conflict | The key holds another value, so a person decides | Yes |
+| unknown | The value is only known after deploy | No, warns |
+| skipped | The resource type cannot be tagged | No |
+
+Plan files can contain secrets. Do not upload them or commit real ones.
+
+## Not covered yet
+
+- `awscc` provider resources (reported as a warning)
+- Tags passed on to other resources, such as launch template `tag_specifications`, instance volumes and ECS `propagate_tags`
+
+## Tests
+
+```bash
+python3 -m pip install pytest boto3
+python3 -m pytest
+```
+
+`tests/make_fixtures.sh` rebuilds the plan fixtures with real Terraform.

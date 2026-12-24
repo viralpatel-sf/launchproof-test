@@ -1,0 +1,145 @@
+"""Client for the Partner Central agent's MCP server. Sandbox only (N1)."""
+from __future__ import annotations
+
+import json
+import random
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
+
+ENDPOINT = "https://partnercentral-agents-mcp.us-east-1.api.aws/mcp"
+SERVICE, REGION, CATALOG = "partnercentral-agents-mcp", "us-east-1", "Sandbox"
+_LIMIT_EXCEEDED, _INTERNAL = -32004, -32603
+
+
+class AgentError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Reply:
+    session_id: str
+    text: str
+    approvals: tuple[dict[str, Any], ...]  # tool_approval_request blocks
+
+
+class Agent:
+    def __init__(self, credentials: Any, endpoint: str = ENDPOINT,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        self._credentials, self._endpoint, self._sleep = credentials, endpoint, sleep
+        self._id, self._mcp_session = 0, None
+        self._ready = False
+
+    def ask(self, text: str, session_id: Optional[str] = None, document: Optional[dict[str, str]] = None) -> Reply:
+        content: list[dict] = [{"type": "text", "text": text}]
+        if document:
+            content.append({"type": "document", **document})
+        return self._send(content, session_id, retry_internal=True)
+
+    def approve(self, record: dict[str, Any]) -> Reply:
+        """The only call that lets the agent write. Needs a stored approval (F17)."""
+        if record.get("status") != "approved" or not record.get("decided_by"):
+            raise AgentError("refusing to approve without a recorded approval")
+        return self._decide(record, "approve", None)
+
+    def reject(self, record: dict[str, Any], message: str) -> Reply:
+        return self._decide(record, "reject", message)
+
+    def _decide(self, record: dict, decision: str, message: Optional[str]) -> Reply:
+        block = {"type": "tool_approval_response", "toolUseId": record["tool_use_id"], "decision": decision}
+        if message:
+            block["message"] = message
+        # Not retried after a server error: the first attempt may have gone through.
+        return self._send([block], record["session_id"], retry_internal=False)
+
+    def _send(self, content: list[dict], session_id: Optional[str], retry_internal: bool) -> Reply:
+        if not self._ready:
+            self._rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                                     "clientInfo": {"name": "launchproof", "version": "1"}}, True)
+            self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            self._ready = True
+        arguments: dict[str, Any] = {"content": content, "catalog": CATALOG}
+        if session_id:
+            arguments["sessionId"] = session_id
+        result = self._rpc("tools/call", {"name": "sendMessage", "arguments": arguments}, retry_internal)
+        return _reply(result, session_id)
+
+    def _rpc(self, method: str, params: dict, retry_internal: bool) -> dict[str, Any]:
+        self._id += 1
+        for attempt in range(4):
+            message = self._post({"jsonrpc": "2.0", "id": self._id, "method": method, "params": params})
+            if not isinstance(message, dict):
+                raise AgentError("the agent sent an empty reply")
+            error = message.get("error")
+            if not error:
+                result = message.get("result")
+                if not isinstance(result, dict):
+                    raise AgentError("the agent sent a reply with no result")
+                return result
+            code = error.get("code")
+            retry = code == _LIMIT_EXCEEDED or (code == _INTERNAL and retry_internal)
+            if not retry or attempt == 3:
+                raise AgentError(f"the agent returned error {code}: {error.get('message', '')}")
+            # The limit refills at two messages a minute.
+            self._sleep((30 if code == _LIMIT_EXCEEDED else 2 ** attempt) + random.random())
+        raise AssertionError("unreachable")
+
+    def _post(self, payload: dict) -> Any:
+        from botocore.auth import SigV4Auth
+        from botocore.awsrequest import AWSRequest
+
+        body = json.dumps(payload).encode()
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if self._mcp_session:
+            headers["Mcp-Session-Id"] = self._mcp_session
+        signed = AWSRequest("POST", self._endpoint, data=body, headers=headers)
+        SigV4Auth(self._credentials, SERVICE, REGION).add_auth(signed)
+        request = urllib.request.Request(self._endpoint, data=body, headers=dict(signed.headers), method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response:
+                self._mcp_session = response.headers.get("Mcp-Session-Id") or self._mcp_session
+                return _decode(response.read().decode("utf-8"), payload.get("id"))
+        except urllib.error.HTTPError as error:
+            try:  # JSON-RPC errors can arrive with an HTTP error status
+                message = _decode(error.read().decode("utf-8", "replace"), payload.get("id"))
+            except ValueError:
+                message = None
+            if isinstance(message, dict) and isinstance(message.get("error"), dict):
+                return message
+            raise AgentError(f"the agent returned HTTP {error.code}") from None
+        except (OSError, ValueError) as error:
+            raise AgentError(f"could not reach the agent: {error}") from None
+
+
+def _decode(text: str, request_id: Any) -> Any:
+    if not text.strip():
+        return None
+    if text.lstrip().startswith("{"):
+        return json.loads(text)
+    found = None  # server-sent events: keep the message that answers our request
+    for event in text.replace("\r\n", "\n").split("\n\n"):
+        data = "\n".join(line[5:].lstrip() for line in event.split("\n") if line.startswith("data:"))
+        if data:
+            message = json.loads(data)
+            if "result" in message or "error" in message:
+                if message.get("id") in (request_id, None):
+                    found = message
+    return found
+
+
+def _reply(result: dict, session_id: Optional[str]) -> Reply:
+    meta = result.get("_meta") or {}
+    blocks = [b for b in result.get("content") or [] if isinstance(b, dict)]
+    text = "\n".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text").strip()
+    status = result.get("status") or meta.get("finalState")
+    if result.get("isError") or status == "error":
+        raise AgentError(f"the agent could not do this: {text[:500]}")
+    approvals = tuple(b for b in blocks if b.get("type") == "tool_approval_request")
+    if status == "requires_approval" and not approvals:
+        raise AgentError("the agent asked for approval without saying what it would change")
+    session = result.get("sessionId") or meta.get("sessionId") or session_id
+    if not session:
+        raise AgentError("the agent did not return a session ID")
+    return Reply(session, text, approvals)
