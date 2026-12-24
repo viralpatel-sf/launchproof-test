@@ -1,0 +1,74 @@
+"""The few GitHub API calls the check needs."""
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from typing import Any, Iterator
+
+from .fixes import Suggestion
+
+SUGGESTION_MARKER = "<!-- launchproof:suggestion -->"
+
+
+class GitHubError(RuntimeError):
+    pass
+
+
+class GitHub:
+    def __init__(self, api_url: str, repository: str, token: str) -> None:
+        self._base = f"{api_url.rstrip('/')}/repos/{repository}"
+        self._token = token
+
+    def upsert_comment(self, pull: int, marker: str, body: str) -> None:
+        for comment in self._pages(f"/issues/{pull}/comments"):
+            # Only bots: a person could paste our marker to have their comment overwritten.
+            if (comment.get("user") or {}).get("type") == "Bot" and (comment.get("body") or "").startswith(marker):
+                self._call("PATCH", f"/issues/comments/{comment['id']}", {"body": body})
+                return
+        self._call("POST", f"/issues/{pull}/comments", {"body": body})
+
+    def suggest(self, pull: int, commit: str, items: list[Suggestion]) -> int:
+        """Posts new suggestions. Returns how many are now on the pull request."""
+        if not items:
+            return 0
+        current = {(c.get("path"), c.get("body")) for c in self._pages(f"/pulls/{pull}/comments")
+                   if c.get("line") is not None}  # no line: outdated
+        for item in items:
+            body = _suggestion_body(item)
+            if (item.path, body) not in current:
+                self._call("POST", f"/pulls/{pull}/comments", {
+                    "body": body, "commit_id": commit, "path": item.path, "line": item.line, "side": "RIGHT"})
+        return len(items)
+
+    def _pages(self, path: str) -> Iterator[dict]:
+        page = 1
+        while True:
+            batch = self._call("GET", f"{path}?per_page=100&page={page}")
+            yield from batch
+            if len(batch) < 100:
+                return
+            page += 1
+
+    def _call(self, method: str, path: str, payload: Any = None) -> Any:
+        request = urllib.request.Request(
+            self._base + path, method=method,
+            data=None if payload is None else json.dumps(payload).encode(),
+            headers={"Authorization": f"Bearer {self._token}", "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json",
+                     "User-Agent": "launchproof"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            raise GitHubError(f"{method} {path.split('?')[0]} returned {error.code}") from None
+        except (OSError, ValueError) as error:
+            raise GitHubError(f"{method} {path.split('?')[0]} failed: {error}") from None
+
+
+def _suggestion_body(item: Suggestion) -> str:
+    fence = "```"
+    while fence in item.content:
+        fence += "`"
+    return (f"{SUGGESTION_MARKER}\nThis puts back the AWS credit tag that this pull request removes.\n\n"
+            f"{fence}suggestion\n{item.content}\n{fence}")

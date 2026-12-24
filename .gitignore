@@ -1,0 +1,4 @@
+__pycache__/
+.terraform/
+*.bin
+.terraform.lock.hcl

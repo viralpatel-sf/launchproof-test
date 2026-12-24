@@ -1,0 +1,114 @@
+"""Writes the pull request comment. Everything from the PR is escaped (N5)."""
+from __future__ import annotations
+
+import hashlib
+import html
+from typing import Optional
+
+from .config import Deal
+from .costs import Spend
+from .rules import BLOCKING, Finding, Report, Status
+
+# Together these keep the worst case under GitHub's 65,536 character limit.
+MAX_ROWS = 25
+MAX_TEXT = 120
+
+
+def marker(workspace: str) -> str:
+    return f"<!-- launchproof:{hashlib.sha256(workspace.encode()).hexdigest()[:16]} -->"
+
+
+def code(text: object) -> str:
+    """Safe inside a Markdown table: no HTML, mentions, links or column breaks."""
+    clean = " ".join(str(text).split())
+    if len(clean) > MAX_TEXT:
+        clean = clean[:MAX_TEXT] + "…"
+    escaped = "".join(f"&#{ord(c)};" if c in "|`*_[]\\~@#:<>&\"'" else c for c in clean)
+    return f"<code>{escaped}</code>"
+
+
+def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 0,
+           notes: tuple[str, ...] = ()) -> str:
+    blocking = report.with_status(*BLOCKING)
+    lines = [marker(deal.workspace)]
+    if blocking:
+        lost = any(f.lost for f in blocking)
+        lines.append("## ❌ Merge blocked: this change "
+                     + ("drops AWS credit on a deal" if lost else "is missing the AWS credit tag"))
+    elif report.result == "warn":
+        lines.append("## ⚠️ AWS credit tag: passed with warnings")
+    else:
+        lines.append("## ✅ AWS credit tag is in place")
+    lines += ["", f"**Deal:** {code(deal.name)} ({code(deal.opportunity_id)}) · **Workspace:** {code(deal.workspace)}"]
+    if blocking:
+        lines += [f"**Estimated AWS spend at risk:** {_spend(spend)}"]
+    lines += [f"**Expected tag:** {code(report.expected.key)} = {code(report.expected.value)}"]
+
+    if blocking:
+        lines += ["", "| Resource | Problem |", "|---|---|"]
+        lines += [f"| {code(f.address)} | {_problem(f)} |" for f in blocking[:MAX_ROWS]]
+        if len(blocking) > MAX_ROWS:
+            lines += ["", f"…and {len(blocking) - MAX_ROWS} more. The job log has the full list."]
+        lines += _how_to_fix(report, suggested)
+
+    unknown = report.with_status(Status.UNKNOWN)
+    if unknown or report.warnings or notes:
+        lines += ["", "**Warnings**", ""]
+        lines += [f"- {html.escape(w)}" for w in (*report.warnings, *notes)]
+        lines += [f"- {code(f.address)}: {html.escape(f.reason)}" for f in unknown[:MAX_ROWS]]
+        if len(unknown) > MAX_ROWS:
+            lines += [f"- …and {len(unknown) - MAX_ROWS} more"]
+
+    counts = ", ".join(f"{len(report.with_status(s))} {s.value}" for s in
+                       (Status.COVERED, Status.MISSING, Status.CONFLICT, Status.UNKNOWN, Status.SKIPPED))
+    lines += ["", f"<sub>{counts}. Deal details come from the config file and were not checked "
+                  "against Partner Central.</sub>"]
+    return "\n".join(lines) + "\n"
+
+
+def render_error(workspace: str, message: str) -> str:
+    return (f"{marker(workspace)}\n## ❌ The AWS credit tag could not be checked\n\n"
+            f"{code(message)}\n\nThe merge stays blocked until this is fixed.\n")
+
+
+def _problem(finding: Finding) -> str:
+    text = html.escape(finding.reason)
+    if finding.status is Status.CONFLICT and finding.actual:
+        text += f" Found {code(finding.actual)}."
+    return text
+
+
+def _spend(spend: Optional[Spend]) -> str:
+    if spend is None or not spend.priced:
+        return "not available"
+    text = f"{spend.total:,.2f} {html.escape(spend.currency)} a month"
+    if spend.unpriced:
+        text += f" ({spend.unpriced} affected resource{'s' if spend.unpriced != 1 else ''} not priced)"
+    return text
+
+
+def _how_to_fix(report: Report, suggested: int) -> list[str]:
+    missing = report.with_status(Status.MISSING)
+    lines: list[str] = []
+    if missing:
+        lines += ["", "### How to fix it", ""]
+        if suggested:
+            lines += ["Commit the suggestion LaunchProof left on the changed line. The check then runs again.",
+                      "", "If you prefer to edit it yourself:", ""]
+        key, value = _hcl(report.expected.key), _hcl(report.expected.value)
+        if any(f.type != "aws_autoscaling_group" for f in missing):
+            lines += ["Add this inside the `aws` provider block, or add the tag to each resource:", "",
+                      "```hcl", "default_tags {", "  tags = {", f"    {key} = {value}", "  }", "}", "```"]
+        if any(f.type == "aws_autoscaling_group" for f in missing):
+            lines += ["", "Add this to each Auto Scaling group:", "",
+                      "```hcl", "tag {", f"  key                 = {key}", f"  value               = {value}",
+                      "  propagate_at_launch = true", "}", "```"]
+    if report.with_status(Status.CONFLICT):
+        lines += ["", "Resources with a different value are never changed automatically. "
+                      "Ask the deal owner which value to keep."]
+    return lines
+
+
+def _hcl(text: str) -> str:
+    text = " ".join(text.split()).replace("\\", "\\\\").replace('"', '\\"').replace("`", "")
+    return '"' + text.replace("${", "$${").replace("%{", "%%{") + '"'

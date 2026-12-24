@@ -1,0 +1,31 @@
+name: LaunchProof
+description: Blocks a pull request that would lose the AWS attribution tag for a deal
+inputs:
+  plan:
+    description: Path to the output of `terraform show -json`
+    required: true
+  workspace:
+    description: Terraform workspace, as named in the config file
+    required: true
+  config:
+    description: Config file path from the repository root
+    default: .launchproof.toml
+  costs:
+    description: Optional path to an Infracost breakdown JSON file
+    default: ""
+  github-token:
+    description: Token with pull-requests write access
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      # -P stops Python from importing files out of the pull request's checkout.
+      run: python3 -P -m launchproof.pr --plan "$LP_PLAN" --workspace "$LP_WORKSPACE" --config "$LP_CONFIG" --costs "$LP_COSTS"
+      env:
+        PYTHONPATH: ${{ github.action_path }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        LP_PLAN: ${{ inputs.plan }}
+        LP_WORKSPACE: ${{ inputs.workspace }}
+        LP_CONFIG: ${{ inputs.config }}
+        LP_COSTS: ${{ inputs.costs }}

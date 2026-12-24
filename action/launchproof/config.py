@@ -1,0 +1,67 @@
+"""Reads .launchproof.toml, which links Terraform workspaces to deals (F1)."""
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass
+
+from .rules import ExpectedTag
+
+DEFAULT_KEY = "aws-apn-id"
+_REQUIRED = {
+    "opportunity_id": (re.compile(r"O[0-9]{1,19}"), "O followed by digits"),
+    "revenue_id": (re.compile(r"ra-[a-z0-9]{13}"), "ra- followed by 13 lowercase letters or digits"),
+    "customer_account_id": (re.compile(r"[0-9]{12}"), "12 digits in quotes"),
+    "deal_owner": (re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})"), "a GitHub username without @"),
+}
+_OPTIONAL = {"deal_name", "tag_key", "tag_value"}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Deal:
+    workspace: str
+    opportunity_id: str
+    revenue_id: str
+    customer_account_id: str
+    deal_owner: str
+    name: str
+    expected: ExpectedTag
+
+
+def parse(text: str, workspace: str) -> Deal:
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"the config file is not valid TOML: {error}") from None
+    workspaces = data.get("workspaces")
+    if not isinstance(workspaces, dict):
+        raise ConfigError("the config file has no [workspaces.<name>] section")
+    entry = workspaces.get(workspace)
+    if not isinstance(entry, dict):
+        raise ConfigError(f"workspace {workspace!r} is not in the config file")
+
+    problems = []
+    for field, (pattern, hint) in _REQUIRED.items():
+        value = entry.get(field)
+        if value is None:
+            problems.append(f"{field} is missing")
+        elif not isinstance(value, str) or not pattern.fullmatch(value):
+            problems.append(f"{field} must be {hint}")
+    for field in sorted(_OPTIONAL & entry.keys()):
+        if not isinstance(entry[field], str) or not entry[field].strip():
+            problems.append(f"{field} must be non-empty text")
+    for field in sorted(entry.keys() - _REQUIRED.keys() - _OPTIONAL):
+        problems.append(f"{field} is not a known field")
+    if problems:
+        raise ConfigError(f"workspace {workspace!r}: " + "; ".join(problems))
+
+    try:
+        expected = ExpectedTag(entry.get("tag_key", DEFAULT_KEY), entry.get("tag_value", entry["revenue_id"]))
+    except ValueError as error:
+        raise ConfigError(f"workspace {workspace!r}: {error}") from None
+    return Deal(workspace, entry["opportunity_id"], entry["revenue_id"], entry["customer_account_id"],
+                entry["deal_owner"], entry.get("deal_name", entry["opportunity_id"]), expected)

@@ -1,0 +1,11 @@
+# One section per Terraform workspace. The values below are invented.
+[workspaces.default]
+opportunity_id = "O1234567890"
+revenue_id = "ra-abc123def4567"
+customer_account_id = "111122223333"
+deal_owner = "octocat"
+
+# Optional
+deal_name = "Example Corp data platform"
+# tag_key = "aws-apn-id"
+# tag_value = "a different value, if the tag should not hold the revenue ID"
