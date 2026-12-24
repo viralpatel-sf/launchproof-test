@@ -33,3 +33,7 @@ resource "aws_sqs_queue" "r" {
   name = "r"
   tags = { team = "x" }
 }
+
+resource "aws_sqs_queue" "reports" {
+  name = "reports"
+}
