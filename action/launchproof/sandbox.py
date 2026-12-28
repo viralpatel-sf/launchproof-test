@@ -136,8 +136,7 @@ class Sandbox:
         if not (found.get("RelatedEntityIdentifiers") or {}).get("Solutions"):
             steps.append(("Attach a solution", lambda: self._attach_solution(opportunity_id)))
         if review == "Pending Submission":
-            steps.append(("Submit the deal to AWS", lambda: self.selling.submit_opportunity(
-                Catalog=CATALOG, Identifier=opportunity_id, InvolvementType="Co-Sell", Visibility="Full")))
+            steps.append(("Submit the deal to AWS", lambda: self._submit(opportunity_id)))
         if review != "Approved":
             steps.append(("Simulate AWS approving the deal",
                           lambda: self._update(opportunity_id, ReviewStatus="Approved")))
@@ -145,6 +144,22 @@ class Sandbox:
             steps += [(f"Move the deal to {later}", lambda later=later: self._update(opportunity_id, Stage=later))
                       for later in STAGES[STAGES.index(stage) + 1:]]
         return all(self.attempt(name, action) is not None for name, action in steps)
+
+    def _submit(self, opportunity_id: str) -> None:
+        # SubmitOpportunity alone is refused until the deal has an engagement. This task creates one, then submits.
+        task = self.selling.start_engagement_from_opportunity_task(
+            Catalog=CATALOG, ClientToken=str(uuid.uuid4()), Identifier=opportunity_id,
+            AwsSubmission={"InvolvementType": "Co-Sell", "Visibility": "Full"})
+        for _ in range(30):
+            if task.get("TaskStatus") == "COMPLETE":
+                return
+            if task.get("TaskStatus") == "FAILED":
+                raise Stop(f"{task.get('ReasonCode') or 'No reason given'}: {task.get('Message') or 'no message'}")
+            self.sleep(5)
+            found = self.selling.list_engagement_from_opportunity_tasks(
+                Catalog=CATALOG, TaskIdentifier=[task["TaskId"]]).get("TaskSummaries") or []
+            task = {**task, **(found[0] if found else {})}
+        raise Stop("AWS was still submitting the deal after two and a half minutes.")
 
     def _attach_solution(self, opportunity_id: str) -> None:
         # AWS's docs suggest S-1234567 for sandbox tests, but the sandbox refuses it.

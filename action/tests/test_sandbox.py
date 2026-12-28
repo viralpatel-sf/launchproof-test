@@ -24,6 +24,7 @@ class Aws(World):
     def __init__(self):
         super().__init__()
         self.deal, self.calls, self.shares, self.deny, self.conflicts = None, [], [], {}, 0
+        self.submission = {"TaskStatus": "COMPLETE"}
         self.task, self.solutions = {"Status": "COMPLETE"}, ["S-0000001"]
 
     def client(self, service):
@@ -68,10 +69,15 @@ class Aws(World):
         self.deal["RelatedEntityIdentifiers"] = {"Solutions": [wanted]}
         return {}
 
-    def do_SubmitOpportunity(self, p):
+    def do_ListEngagementFromOpportunityTasks(self, p):
+        assert p["TaskIdentifier"] == ["task-1"]
+        if self.submission["TaskStatus"] == "COMPLETE":
+            self.deal["LifeCycle"]["ReviewStatus"] = "Submitted"
+        return {"TaskSummaries": [self.submission]}
+
+    def do_StartEngagementFromOpportunityTask(self, p):
         assert self.deal["RelatedEntityIdentifiers"]["Solutions"] and self.deal["LifeCycle"]["ReviewStatus"] == "Pending Submission"
-        self.deal["LifeCycle"]["ReviewStatus"] = "Submitted"
-        return {}
+        return {"TaskId": "task-1", "TaskStatus": "IN_PROGRESS"}
 
     def do_GetOpportunity(self, p):
         assert p["Identifier"] == OPP
@@ -191,7 +197,7 @@ def test_agent_saying_done_is_not_proof(aws):
 
 
 def test_setup_stops_at_the_first_failed_step(aws):
-    aws.deny = {"SubmitOpportunity": "missing a permission"}
+    aws.deny = {"StartEngagementFromOpportunityTask": "missing a permission"}
     assert sandbox.main(["test", "--approve", "true"]) == 1
     assert "UpdateOpportunity" not in aws.calls and aws.sent == []
     assert "T1 and T2 did not run" in aws.summary.read_text()
@@ -286,11 +292,23 @@ def test_without_a_solution_it_uses_other(aws):
     assert aws.deal["RelatedEntityIdentifiers"]["Solutions"] == ["Other"]
 
 
-@pytest.mark.parametrize("step", ["ListSolutions", "AssociateOpportunity", "SubmitOpportunity", "UpdateOpportunity"])
+@pytest.mark.parametrize("step", ["ListSolutions", "AssociateOpportunity", "StartEngagementFromOpportunityTask", "UpdateOpportunity"])
 def test_a_stopped_run_can_be_resumed(aws, step):
     aws.deny = {step: "not yet"}
     assert sandbox.main(["test"]) == 1
     aws.deny, aws.calls = {}, []
     assert sandbox.main(["test", "--opportunity", OPP, "--approve", "true"]) == 0
     assert "CreateOpportunity" not in aws.calls
-    assert ("SubmitOpportunity" in aws.calls) == (step != "UpdateOpportunity")
+    assert ("StartEngagementFromOpportunityTask" in aws.calls) == (step != "UpdateOpportunity")
+
+
+def test_failed_submission_gives_awss_reason(aws):
+    aws.submission = {"TaskStatus": "FAILED", "ReasonCode": "EngagementAccessDenied", "Message": "missing a permission"}
+    assert sandbox.main(["test"]) == 1
+    assert "EngagementAccessDenied: missing a permission" in aws.summary.read_text() and aws.sent == []
+
+
+def test_submission_that_never_finishes_stops(aws):
+    aws.submission = {"TaskStatus": "IN_PROGRESS"}
+    assert sandbox.main(["test"]) == 1
+    assert "still submitting" in aws.summary.read_text() and aws.sent == []
