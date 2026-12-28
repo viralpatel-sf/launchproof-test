@@ -105,7 +105,7 @@ def _check(args: argparse.Namespace, github: GitHub, number: int, head: str, bas
         if allowed:
             print(f"Override {override_code} by {allowed.person} at {allowed.time}: {json.dumps(allowed.reason)}")
 
-    suggested = 0
+    suggested, dropped = 0, False
     if report.with_status(Status.MISSING) and not allowed:
         diff = _git("diff", "--merge-base", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
                     "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", base, head, "--", "*.tf")
@@ -113,8 +113,9 @@ def _check(args: argparse.Namespace, github: GitHub, number: int, head: str, bas
             print("launchproof: git diff failed, so no suggestion was made", file=sys.stderr)
         else:
             try:
-                suggested = github.suggest(number, head, fixes.suggestions(
-                    diff, deal.expected, report.with_status(Status.MISSING)))
+                items = fixes.suggestions(diff, deal.expected, report.with_status(Status.MISSING))
+                dropped = any(item.restores for item in items)
+                suggested = github.suggest(number, head, items)
             except GitHubError as error:
                 print(f"launchproof: could not post the suggestion: {error}", file=sys.stderr)
 
@@ -128,7 +129,7 @@ def _check(args: argparse.Namespace, github: GitHub, number: int, head: str, bas
 
     print(json.dumps(report.to_dict(), indent=2))
     body = comment.render(report, deal, spend, suggested, tuple(notes), found, explanation, allowed, override_code,
-                          os.environ.get("GITHUB_RUN_ID", ""))
+                          os.environ.get("GITHUB_RUN_ID", ""), dropped)
     return body, 1 if blocking and not allowed else 0
 
 

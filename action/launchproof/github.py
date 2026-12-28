@@ -75,7 +75,8 @@ class GitHub:
             body = _suggestion_body(item)
             if (item.path, body) not in current:
                 self._call("POST", f"/pulls/{pull}/comments", {
-                    "body": body, "commit_id": commit, "path": item.path, "line": item.line, "side": "RIGHT"})
+                    "body": body, "commit_id": commit, "path": item.path, "line": item.line, "side": "RIGHT",
+                    **({"start_line": item.start, "start_side": "RIGHT"} if item.start else {})})
         return len(items)
 
     def _pages(self, path: str, query: str = "") -> Iterator[dict]:
@@ -107,5 +108,7 @@ def _suggestion_body(item: Suggestion) -> str:
     fence = "```"
     while fence in item.content:
         fence += "`"
-    return (f"{SUGGESTION_MARKER}\nThis puts back the AWS credit tag that this pull request removes.\n\n"
+    what = ("puts back the AWS credit tag that this pull request removes" if item.restores
+            else "adds the AWS credit tag to this new resource")
+    return (f"{SUGGESTION_MARKER}\nThis {what}.\n\n"
             f"{fence}suggestion\n{item.content}\n{fence}")
