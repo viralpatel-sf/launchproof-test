@@ -1,0 +1,58 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SandboxDeals",
+      "Effect": "Allow",
+      "Action": [
+        "partnercentral:CreateOpportunity",
+        "partnercentral:UpdateOpportunity",
+        "partnercentral:GetOpportunity",
+        "partnercentral:ListOpportunities",
+        "partnercentral:GetAwsOpportunitySummary",
+        "partnercentral:SubmitOpportunity",
+        "partnercentral:AssociateOpportunity",
+        "partnercentral:ListSolutions",
+        "partnercentral:StartEngagementFromOpportunityTask",
+        "partnercentral:CreateRevenueAttribution",
+        "partnercentral:ListRevenueAttributions",
+        "partnercentral:ListRevenueAttributionAllocations"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "partnercentral:Catalog": "Sandbox"
+        }
+      }
+    },
+    {
+      "Sid": "SandboxRevenueIds",
+      "Effect": "Allow",
+      "Action": [
+        "partnercentral:GetRevenueAttribution",
+        "partnercentral:StartRevenueAttributionAllocationsTask",
+        "partnercentral:GetRevenueAttributionAllocationsTask"
+      ],
+      "Resource": "arn:aws:partnercentral:*:*:catalog/Sandbox/revenue-attribution/*",
+      "Condition": {
+        "StringEquals": {
+          "partnercentral:Catalog": "Sandbox"
+        }
+      }
+    },
+    {
+      "Sid": "SandboxAgentSessions",
+      "Effect": "Allow",
+      "Action": "partnercentral:UseSession",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "partnercentral:Catalog": "Sandbox"
+        },
+        "Bool": {
+          "aws:IsMcpServiceAction": "true"
+        }
+      }
+    }
+  ]
+}

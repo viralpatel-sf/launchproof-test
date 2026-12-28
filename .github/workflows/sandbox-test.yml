@@ -1,0 +1,55 @@
+name: Sandbox test
+run-name: "Sandbox: ${{ inputs.step }}"
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: What to run
+        type: choice
+        options: [check access, run T1 and T2]
+        default: check access
+      approve:
+        description: Approve moving the invented deal to Launched, if the agent proposes exactly that
+        type: boolean
+        default: false
+      opportunity:
+        description: Deal ID from an earlier run, to reuse it (optional)
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: sandbox-test
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sign in to the partner AWS account
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.LAUNCHPROOF_SANDBOX_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      - name: Run the sandbox test
+        working-directory: action
+        env:
+          STEP: ${{ inputs.step }}
+          APPROVE: ${{ inputs.approve }}
+          OPPORTUNITY: ${{ inputs.opportunity }}
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/lib" boto3==1.44.5
+          export PYTHONPATH="$RUNNER_TEMP/lib"
+          if [ "$STEP" = "check access" ]; then
+            python3 -m launchproof.sandbox check
+          else
+            python3 -m launchproof.sandbox test --opportunity "$OPPORTUNITY" --approve "$APPROVE"
+          fi

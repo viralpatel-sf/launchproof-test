@@ -84,3 +84,12 @@ python3 -m pytest
 ```
 
 `tests/make_fixtures.sh` rebuilds the plan fixtures with real Terraform.
+
+## Sandbox test (T1 and T2)
+[examples/sandbox-test.yml](examples/sandbox-test.yml) runs the two make-or-break checks against the real Partner Central sandbox, from GitHub:
+
+1. In the partner AWS account, add GitHub as an identity provider: URL `https://token.actions.githubusercontent.com`, audience `sts.amazonaws.com`.
+2. Create a role with the trust policy in [aws/github-trust-policy.json](aws/github-trust-policy.json) and the permissions in [aws/sandbox-test-policy.json](aws/sandbox-test-policy.json). The trust policy uses GitHub's newer identity format, which includes the owner and repository ID numbers.
+3. Save the role's ARN as the repository variable `LAUNCHPROOF_SANDBOX_ROLE_ARN`.
+4. In **Actions → Sandbox test → Run workflow**, run `check access` first. It changes nothing.
+5. Run `run T1 and T2`. It creates one invented sandbox deal. The deal moves to Launched only if you tick the approval box.

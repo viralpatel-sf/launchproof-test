@@ -1,0 +1,272 @@
+"""The T1 and T2 sandbox test, run against a simulated Partner Central."""
+import json
+import re
+import threading
+from datetime import date
+from pathlib import Path
+
+import boto3
+import pytest
+from botocore.exceptions import ClientError
+
+from launchproof import sandbox
+from launchproof.agent import Agent
+from test_launch import CREDS, OPP, World, checked
+
+ROOT = Path(__file__).parent.parent
+RA = "ra-abc123def4567"
+boto3.setup_default_session()  # made now, before the tests replace boto3.Session
+
+
+class Aws(World):
+    """A stateful sandbox. Deals follow AWS's documented rules."""
+
+    def __init__(self):
+        super().__init__()
+        self.deal, self.calls, self.shares, self.deny, self.conflicts = None, [], [], {}, 0
+        self.task = {"Status": "COMPLETE"}
+
+    def client(self, service):
+        made = boto3.client(service, region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
+        made._make_api_call = lambda operation, params: self.call(service, operation, params)
+        return made
+
+    @property
+    def stage(self):
+        return self.deal["LifeCycle"]["Stage"] if self.deal else "none"
+
+    @stage.setter
+    def stage(self, value):
+        if getattr(self, "deal", None):
+            self.deal["LifeCycle"]["Stage"] = value
+
+    def call(self, service, operation, p):
+        checked(service, operation, p)
+        assert p["Catalog"] == "Sandbox"
+        self.calls.append(operation)
+        if operation in self.deny:
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": self.deny[operation]}}, operation)
+        return getattr(self, "do_" + operation)(p)
+
+    def do_ListOpportunities(self, p): return {"OpportunitySummaries": []}
+    def do_ListRevenueAttributions(self, p): return {}
+
+    def do_CreateOpportunity(self, p):
+        self.deal = {k: v for k, v in p.items() if k not in ("ClientToken", "Origin")}
+        self.deal |= {"Id": OPP, "Arn": "arn", "LastModifiedDate": "2026-12-28T00:00:00Z", "CreatedDate": "2026-12-28"}
+        self.deal["LifeCycle"] = {**p["LifeCycle"], "ReviewStatus": "Pending Submission"}
+        return {"Id": OPP}
+
+    def do_AssociateOpportunity(self, p):
+        self.solution = p["RelatedEntityIdentifier"]
+        return {}
+
+    def do_SubmitOpportunity(self, p):
+        assert self.solution
+        self.deal["LifeCycle"]["ReviewStatus"] = "Submitted"
+        return {}
+
+    def do_GetOpportunity(self, p):
+        assert p["Identifier"] == OPP
+        return json.loads(json.dumps(self.deal))
+
+    def do_UpdateOpportunity(self, p):
+        if self.conflicts:
+            self.conflicts -= 1
+            raise ClientError({"Error": {"Code": "ConflictException", "Message": "busy"}}, "UpdateOpportunity")
+        assert p["Customer"] == self.deal["Customer"] and p["Project"] == self.deal["Project"]  # nothing wiped
+        self.deal["LifeCycle"] = p["LifeCycle"]
+        return {}
+
+    def do_CreateRevenueAttribution(self, p):
+        assert "ProductIdentifier" not in p  # the point of T2
+        return {"Id": f"arn:aws:partnercentral:us-east-1:999988887777:catalog/Sandbox/revenue-attribution/{RA}",
+                "Revision": "1"}
+
+    def do_StartRevenueAttributionAllocationsTask(self, p):
+        assert p["RevenueAttributionIdentifier"] == RA
+        self.shares = p["RevenueShareAllocations"]
+        return {"TaskId": "t", "Status": "IN_PROGRESS"}
+
+    def do_GetRevenueAttributionAllocationsTask(self, p): return self.task
+
+    def do_ListRevenueAttributionAllocations(self, p):
+        return {"RevenueAttributionAllocationSummaries": [{**s, "Status": "ACTIVE"} for s in self.shares]}
+
+
+@pytest.fixture
+def aws(monkeypatch, tmp_path):
+    world = Aws()
+    threading.Thread(target=world.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    session = type("S", (), {"client": lambda self, name: world.client(name),
+                             "get_credentials": lambda self: type("C", (), {"get_frozen_credentials": lambda s: CREDS})()})
+    monkeypatch.setattr(boto3, "Session", lambda **k: session())
+    monkeypatch.setattr(sandbox, "Agent", lambda c: Agent(c, world.url + "/mcp", lambda s: None))
+    monkeypatch.setattr(sandbox.Sandbox.__init__, "__defaults__", (lambda s: None,))
+    monkeypatch.setenv("GITHUB_ACTOR", "octocat")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    world.summary = tmp_path / "summary.md"
+    yield world
+    world.shutdown()
+    world.server_close()
+
+
+def decisions(aws):
+    return [m["content"][0]["decision"] for m in aws.sent if m["content"][0]["type"] != "text"]
+
+
+def test_check_changes_nothing(aws):
+    assert sandbox.main(["check"]) == 0
+    assert aws.calls == ["ListOpportunities", "ListRevenueAttributions"]
+    assert decisions(aws) == []
+
+
+def test_check_reports_every_problem_not_just_the_first(aws):
+    aws.deny = {"ListOpportunities": "no deals for you"}
+    aws.errors = [{"code": -31004, "message": "needs partnercentral:UseSession"}]
+    assert sandbox.main(["check"]) == 1
+    text = aws.summary.read_text()
+    assert "no deals for you" in text and "UseSession" in text and "✅ Read sandbox revenue IDs" in text
+
+
+def test_approved_run_passes_both(aws):
+    assert sandbox.main(["test", "--approve", "true"]) == 0
+    text = aws.summary.read_text()
+    assert "T1 passed" in text and "T2 passed" in text
+    assert aws.stage == "Launched" and decisions(aws) == ["approve"]
+    share = aws.shares[0]
+    assert share["RevenueSharePercent"] == "100" and share["EffectiveFrom"].endswith("-01")
+
+
+def test_without_approval_the_deal_is_not_launched(aws):
+    assert sandbox.main(["test"]) == 1
+    text = aws.summary.read_text()
+    assert aws.stage == "Committed" and decisions(aws) == []
+    assert "waiting for your approval" in text and "T2 needs a Launched deal" in text and "passed" not in text
+
+
+def test_second_run_reuses_the_deal(aws):
+    sandbox.main(["test"])
+    assert sandbox.main(["test", "--opportunity", OPP, "--approve", "true"]) == 0
+    assert aws.calls.count("CreateOpportunity") == 1
+
+
+def test_never_touches_a_deal_it_did_not_create(aws):
+    sandbox.main(["test"])
+    aws.deal["Project"]["Title"] = "Real work"
+    aws.calls, aws.sent = [], []
+    assert sandbox.main(["test", "--opportunity", OPP, "--approve", "true"]) == 1
+    assert aws.calls == ["GetOpportunity"] and aws.sent == []
+
+
+@pytest.mark.parametrize("change", [
+    {"opportunityId": "O999", "stage": "Launched"},
+    {"opportunityId": OPP, "stage": "Closed Lost"},
+    {"opportunityId": OPP},
+])
+def test_a_wrong_proposal_is_never_approved(aws, change):
+    aws.change = change
+    assert sandbox.main(["test", "--approve", "true"]) == 1
+    assert decisions(aws) == [] and aws.stage == "Committed"
+
+
+def test_agent_that_does_not_ask_fails_t1(aws):
+    aws.on_ask = lambda: {"content": [{"type": "text", "text": "Which deal?"}], "status": "complete", "sessionId": "s"}
+    assert sandbox.main(["test", "--approve", "true"]) == 1
+    assert "0 approvals" in aws.summary.read_text() and "Which deal?" in aws.summary.read_text()
+
+
+def test_agent_saying_done_is_not_proof(aws):
+    aws.on_approve = lambda: None
+    assert sandbox.main(["test", "--approve", "true"]) == 1
+    assert "T1 failed: the deal's stage is Committed" in aws.summary.read_text()
+
+
+def test_setup_stops_at_the_first_failed_step(aws):
+    aws.deny = {"SubmitOpportunity": "missing a permission"}
+    assert sandbox.main(["test", "--approve", "true"]) == 1
+    assert "UpdateOpportunity" not in aws.calls and aws.sent == []
+    assert "T1 and T2 did not run" in aws.summary.read_text()
+
+
+def test_update_retries_a_conflict(aws):
+    aws.conflicts = 2
+    assert sandbox.main(["test", "--approve", "true"]) == 0
+
+
+def test_update_gives_up_on_a_lasting_conflict(aws):
+    aws.conflicts = 99
+    assert sandbox.main(["test", "--approve", "true"]) == 1
+    assert "busy" in aws.summary.read_text()
+
+
+def test_t2_runs_even_when_t1_fails(aws):
+    aws.change = {"opportunityId": OPP}
+    sandbox.main(["test", "--approve", "true"])
+    assert "the link works, but the deal is Committed" in aws.summary.read_text()
+
+
+def test_failed_share_is_reported(aws):
+    aws.task = {"Status": "COMPLETE", "ErrorDetailList": [{"ErrorCode": "INVALID_VALUE", "ErrorMessage": "bad account"}]}
+    assert sandbox.main(["test", "--approve", "true"]) == 1
+    text = aws.summary.read_text()
+    assert "INVALID_VALUE: bad account" in text and "T2 passed" not in text
+
+
+def test_missing_link_fails_t2(aws):
+    aws.do_ListRevenueAttributionAllocations = lambda p: {"RevenueAttributionAllocationSummaries": []}
+    assert sandbox.main(["test", "--approve", "true"]) == 1
+    assert "no active link" in aws.summary.read_text()
+
+
+def test_real_account_ids_are_hidden(aws, capsys):
+    aws.deny = {"ListOpportunities": "arn:aws:sts::999988887777:assumed-role/x\n::error::boo"}
+    sandbox.main(["check"])
+    out = capsys.readouterr().out + aws.summary.read_text()
+    assert "999988887777" not in out and "[account]" in out
+    assert not re.search(r"^::", out, re.M)
+
+
+@pytest.mark.parametrize("bad", ["X1", "O1; rm", "O"])
+def test_bad_deal_id_is_refused(aws, bad):
+    assert sandbox.main(["test", "--opportunity", bad]) == 2
+    assert aws.calls == []
+
+
+def test_policy_is_sandbox_only_and_covers_every_call(aws):
+    sandbox.main(["check"])
+    sandbox.main(["test", "--approve", "true"])
+    policy = json.loads((ROOT / "aws" / "sandbox-test-policy.json").read_text())["Statement"]
+    allowed = {a.split(":")[1] for s in policy for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
+    assert set(aws.calls) | {"UseSession"} <= allowed
+    assert all(s["Condition"]["StringEquals"] == {"partnercentral:Catalog": "Sandbox"} for s in policy)
+
+
+def test_trust_policy_allows_only_main_of_the_test_repository():
+    condition = json.loads((ROOT / "aws" / "github-trust-policy.json").read_text())["Statement"][0]["Condition"]
+    assert condition == {"StringEquals": {
+        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+        "token.actions.githubusercontent.com:sub":
+            "repo:himanshuSeaflux@152153808/launchproof-test@1510048765:ref:refs/heads/main"}}
+
+
+def test_deal_dates_and_share_dates():
+    assert sandbox.deal_fields(date(2026, 12, 28))["LifeCycle"]["TargetCloseDate"] == "2027-01-27"
+
+
+# --- Cases found by breaking the rules on purpose ---
+
+def test_moving_stage_keeps_the_close_date(aws):
+    sandbox.main(["test"])
+    assert aws.deal["LifeCycle"]["TargetCloseDate"] and aws.deal["LifeCycle"]["ReviewStatus"] == "Approved"
+
+
+def test_update_that_aws_ignores_is_not_a_pass(aws):
+    aws.do_UpdateOpportunity = lambda p: {}
+    assert sandbox.main(["test", "--approve", "true"]) == 1
+    assert "ReviewStatus is Submitted, not Approved" in aws.summary.read_text() and aws.sent == []
+
+
+def test_no_line_can_be_a_workflow_command(aws, capsys):
+    sandbox.Report().ok("fine\n::error::boo")
+    assert "\n::" not in capsys.readouterr().out
