@@ -130,7 +130,8 @@ class Sandbox:
             deal = self.attempt(f"Reuse deal {opportunity_id}", lambda: self._reuse(opportunity_id))
         else:
             deal = opportunity_id = self.attempt("Create an invented deal", lambda: self._create(account))
-        if deal and self._prepare(opportunity_id):
+        if deal and self.attempt("Give it its own invented customer", lambda: self._own_customer(opportunity_id)) \
+                and self._prepare(opportunity_id):
             self.report.ok(f"{opportunity_id} is at Committed and ready to launch")
 
     def _get(self, opportunity_id: str) -> dict[str, Any]:
@@ -169,6 +170,15 @@ class Sandbox:
                       for later in STAGES[STAGES.index(stage) + 1:]]
         return all(self.attempt(name, action) is not None for name, action in steps)
 
+    def _own_customer(self, opportunity_id: str) -> str:
+        """AWS refuses to submit a deal that looks like an earlier one, so the names carry the deal's ID."""
+        found, name = self._get(opportunity_id), f"Example Launch Customer {opportunity_id}"
+        waiting = (found.get("LifeCycle") or {}).get("ReviewStatus") == "Pending Submission"
+        if waiting and found["Customer"]["Account"].get("CompanyName") != name:
+            self._update(opportunity_id, {"Title": f"{TITLE} {opportunity_id}"},
+                         {"CompanyName": name, "WebsiteUrl": f"https://{opportunity_id.lower()}.example.com"})
+        return name
+
     def _submit(self, opportunity_id: str) -> None:
         # SubmitOpportunity alone is refused until the deal has an engagement. This task creates one, then submits.
         task = self.selling.start_engagement_from_opportunity_task(
@@ -196,7 +206,8 @@ class Sandbox:
             Catalog=CATALOG, OpportunityIdentifier=opportunity_id, RelatedEntityType="Solutions",
             RelatedEntityIdentifier=solution)
 
-    def _update(self, opportunity_id: str, project: Optional[dict[str, str]] = None, /, **life_cycle: str) -> None:
+    def _update(self, opportunity_id: str, project: Optional[dict[str, str]] = None,
+                customer: Optional[dict[str, str]] = None, /, **life_cycle: str) -> None:
         # AWS clears any field an update leaves out, so send back everything it gave us.
         from botocore.exceptions import ClientError
         allowed = self.selling.meta.service_model.operation_model("UpdateOpportunity").input_shape.members
@@ -206,6 +217,9 @@ class Sandbox:
             body["LifeCycle"] = {**(found.get("LifeCycle") or {}), **life_cycle}
             if project:
                 body["Project"] = {**(found.get("Project") or {}), **project}
+            if customer:
+                old = found.get("Customer") or {}
+                body["Customer"] = {**old, "Account": {**(old.get("Account") or {}), **customer}}
             try:
                 self.selling.update_opportunity(**body, Catalog=CATALOG, Identifier=opportunity_id)
                 break
