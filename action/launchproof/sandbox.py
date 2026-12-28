@@ -91,7 +91,8 @@ class Sandbox:
         reply = self.attempt("Talk to the Partner Central agent", lambda: self.agent.ask(
             "This is a connection test. How many open opportunities do I have? Do not change anything."))
         if reply:
-            self.report.detail(reply.text or "(no text)")
+            self.report.detail(f"The agent said: {reply.text or '(nothing)'}")
+            self.report.detail(f"Reply layout: {reply.layout}")
 
     # --- test ---
 
@@ -175,6 +176,7 @@ class Sandbox:
             self.report.detail("The agent proposed: " + _show(proposal))
         if len(reply.approvals) != 1:
             self.report.bad(f"T1: the agent asked for {len(reply.approvals)} approvals, not 1")
+            self.report.detail(f"Reply layout: {reply.layout}")
             return
         proposal = reply.approvals[0]
         if not self.attempt("The proposal launches exactly this deal", lambda: check_proposal(proposal, opportunity_id)):

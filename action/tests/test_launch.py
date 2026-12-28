@@ -82,7 +82,7 @@ class World(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.stage, self.account, self.version = "Committed", ACCOUNT, 1
         self.sent, self.comments, self.pulls = [], [], [{"number": 7, "merged_at": "x"}]
-        self.errors, self.sse, self.uses = [], False, 0
+        self.errors, self.sse, self.uses, self.wrapped = [], False, 0, False
         self.change = {"opportunityId": OPP, "stage": "Launched"}
         self.on_ask = self.on_approve = None
         self.url = f"http://127.0.0.1:{self.server_port}"
@@ -139,7 +139,10 @@ class Handler(BaseHTTPRequestHandler):
         assert self.headers["Mcp-Session-Id"] == "mcp-1"
         if world.errors:
             return self._send(200, {"jsonrpc": "2.0", "id": body["id"], "error": world.errors.pop(0)})
-        self._send(200, {"jsonrpc": "2.0", "id": body["id"], "result": world.message(body["params"]["arguments"])},
+        result = world.message(body["params"]["arguments"])
+        if world.wrapped:  # how the real service answers
+            result = {"content": [{"type": "text", "text": json.dumps({**result, "role": "assistant"})}], "isError": False}
+        self._send(200, {"jsonrpc": "2.0", "id": body["id"], "result": result},
                    sse=world.sse)
 
     def _send(self, status, data, session=None, sse=False):
@@ -527,3 +530,25 @@ def test_unexpected_reply_is_described_without_its_data(world):
     with pytest.raises(AgentError) as error:
         Agent(CREDS, world.url + "/mcp").ask("hi")
     assert "json-text {secret: text(9)}" in str(error.value) and "Acme" not in str(error.value)
+
+
+def test_launch_works_with_the_real_services_wrapped_replies(job, world):
+    world.wrapped = True
+    assert job.request() == 0
+    assert "I'd like" not in world.comments[-1] and job.s3.record["session_id"] == "session-1"
+    assert job.reply(f"/launchproof approve {job.code}") == 0
+    assert world.stage == "Launched" and job.decisions == ["approve"]
+
+
+@pytest.mark.parametrize("status", ["error", "requires_approval"])
+def test_wrapped_problem_is_still_a_problem(world, status):
+    world.wrapped = True
+    world.on_ask = lambda: {"content": [{"type": "text", "text": "x"}], "status": status, "sessionId": "session-1"}
+    with pytest.raises(AgentError):
+        Agent(CREDS, world.url + "/mcp").ask("hi")
+
+
+def test_json_in_an_ordinary_answer_is_left_alone(world):
+    text = json.dumps({"content": "not a reply"})
+    world.on_ask = lambda: {"content": [{"type": "text", "text": text}], "status": "complete", "sessionId": "session-1"}
+    assert Agent(CREDS, world.url + "/mcp").ask("hi").text == text

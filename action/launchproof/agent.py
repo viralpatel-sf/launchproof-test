@@ -23,6 +23,7 @@ class Reply:
     session_id: str
     text: str
     approvals: tuple[dict[str, Any], ...]  # tool_approval_request blocks
+    layout: str = ""  # the reply's field names and types, without its data
 
 
 class Agent:
@@ -129,7 +130,21 @@ def _decode(text: str, request_id: Any) -> Any:
     return found
 
 
+def _unwrap(result: dict) -> dict:
+    """The real service sends its whole reply as JSON inside one text block. AWS's docs show it unwrapped."""
+    blocks = result.get("content")
+    if isinstance(blocks, list) and len(blocks) == 1 and isinstance(blocks[0], dict) and blocks[0].get("type") == "text":
+        try:
+            inner = json.loads(blocks[0].get("text") or "")
+        except (TypeError, ValueError):
+            return result
+        if isinstance(inner, dict) and isinstance(inner.get("content"), list) and "sessionId" in inner:
+            return {**result, **inner, "isError": bool(result.get("isError") or inner.get("isError"))}
+    return result
+
+
 def _reply(result: dict, session_id: Optional[str]) -> Reply:
+    result = _unwrap(result)
     meta = result.get("_meta") or {}
     blocks = [b for b in result.get("content") or [] if isinstance(b, dict)]
     text = "\n".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text").strip()
@@ -138,17 +153,19 @@ def _reply(result: dict, session_id: Optional[str]) -> Reply:
         raise AgentError(f"the agent could not do this: {text[:500]}")
     approvals = tuple(b for b in blocks if b.get("type") == "tool_approval_request")
     if status == "requires_approval" and not approvals:
-        raise AgentError("the agent asked for approval without saying what it would change")
+        raise AgentError("the agent asked for approval without saying what it would change. "
+                         f"Its reply looked like: {_layout(result)}")
     session = result.get("sessionId") or meta.get("sessionId") or session_id
     if not session:
         raise AgentError(f"the agent did not return a session ID. Its reply looked like: {_layout(result)}")
-    return Reply(session, text, approvals)
+    return Reply(session, text, approvals, _layout(result))
 
 
 def _layout(value: Any, depth: int = 0) -> str:
     """Field names and types only, so an unexpected reply can be reported without its data."""
     if isinstance(value, dict) and depth < 6:
-        return "{" + ", ".join(f"{str(k)[:40]}: {_layout(v, depth + 1)}" for k, v in list(value.items())[:20]) + "}"
+        return "{" + ", ".join(f"{str(k)[:40]}: " + (v[:40] if k in ("type", "status") and isinstance(v, str)
+                                                      else _layout(v, depth + 1)) for k, v in list(value.items())[:20]) + "}"
     if isinstance(value, list) and depth < 6:
         return "[" + ", ".join(_layout(v, depth + 1) for v in value[:5]) + "]"
     if isinstance(value, str):
