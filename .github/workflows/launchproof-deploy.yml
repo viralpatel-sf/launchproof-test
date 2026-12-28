@@ -18,7 +18,14 @@ env:
   TF_IN_AUTOMATION: "true"
 
 jobs:
+  # Nothing is deployed unless the tests pass.
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
   deploy:
+    needs: tests
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # Adding an `environment:` here changes the identity GitHub sends to AWS, so
