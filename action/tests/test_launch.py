@@ -116,6 +116,14 @@ class World(ThreadingHTTPServer):
         return done
 
 
+def nested(block):
+    """The real service's block layout. The approval block is a guess from its other tool blocks."""
+    if block["type"] == "text":
+        return {"type": "ASSISTANT_RESPONSE", "content": {"text": block["text"]}, "timestamp": "t"}
+    return {"type": "toolApprovalRequest", "timestamp": "t", "content": {
+        "toolUseId": block["toolUseId"], "name": block["toolName"], "input": json.dumps(block["parameters"])}}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -141,7 +149,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"jsonrpc": "2.0", "id": body["id"], "error": world.errors.pop(0)})
         result = world.message(body["params"]["arguments"])
         if world.wrapped:  # how the real service answers
-            result = {"content": [{"type": "text", "text": json.dumps({**result, "role": "assistant"})}], "isError": False}
+            result = {**result, "role": "assistant", "content": [nested(b) for b in result["content"]]}
+            result = {"content": [{"type": "text", "text": json.dumps(result)}], "isError": False}
         self._send(200, {"jsonrpc": "2.0", "id": body["id"], "result": result},
                    sse=world.sse)
 
@@ -552,3 +561,10 @@ def test_json_in_an_ordinary_answer_is_left_alone(world):
     text = json.dumps({"content": "not a reply"})
     world.on_ask = lambda: {"content": [{"type": "text", "text": text}], "status": "complete", "sessionId": "session-1"}
     assert Agent(CREDS, world.url + "/mcp").ask("hi").text == text
+
+
+def test_wrapped_answer_text_is_read_and_tool_output_is_not(world):
+    world.wrapped = True
+    world.on_ask = lambda: {"content": [{"type": "text", "text": "You have 3."}], "status": "complete", "sessionId": "s"}
+    assert Agent(CREDS, world.url + "/mcp").ask("hi").text == "You have 3."
+    assert agent_module._plain({"type": "serverToolResult", "content": {"output": "x"}})["type"] == "serverToolResult"

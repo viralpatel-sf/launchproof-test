@@ -143,10 +143,33 @@ def _unwrap(result: dict) -> dict:
     return result
 
 
+def _plain(block: dict) -> dict:
+    """Turns the real service's nested blocks into the flat ones AWS documents.
+
+    Seen from the sandbox: {"type": "ASSISTANT_RESPONSE", "content": {"text": ...}}.
+    The nested approval request is inferred from its tool blocks, not yet seen.
+    """
+    kind, inner = str(block.get("type", "")).replace("_", "").lower(), block.get("content")
+    if not isinstance(inner, dict):
+        return block
+    if kind == "assistantresponse":
+        return {"type": "text", "text": inner.get("text", "")}
+    if kind == "toolapprovalrequest":
+        parameters = inner.get("parameters", inner.get("input"))
+        if isinstance(parameters, str):
+            try:
+                parameters = json.loads(parameters)
+            except ValueError:
+                pass  # left as text, which the proposal check refuses
+        return {"type": "tool_approval_request", "toolUseId": inner.get("toolUseId"),
+                "toolName": inner.get("toolName", inner.get("name")), "parameters": parameters}
+    return block
+
+
 def _reply(result: dict, session_id: Optional[str]) -> Reply:
     result = _unwrap(result)
     meta = result.get("_meta") or {}
-    blocks = [b for b in result.get("content") or [] if isinstance(b, dict)]
+    blocks = [_plain(b) for b in result.get("content") or [] if isinstance(b, dict)]
     text = "\n".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text").strip()
     status = result.get("status") or meta.get("finalState")
     if result.get("isError") or status == "error":
