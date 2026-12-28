@@ -21,11 +21,11 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from .agent import CATALOG, Agent, AgentError
-from .launch import Stop, _show, _stage, check_proposal, launch_message
+from .launch import Stop, _show, _stage, ask_for_launch, check_proposal, launch_message
 
 TITLE = "LaunchProof sandbox test"
 CUSTOMER_ACCOUNT = "111122223333"  # the example account ID from AWS's documentation
-STAGES = ["Qualified", "Technical Validation", "Business Validation", "Committed"]
+STAGES = ["Prospect", "Qualified", "Technical Validation", "Business Validation", "Committed"]
 
 
 class Report:
@@ -202,10 +202,13 @@ class Sandbox:
             self.report.ok("The deal is already Launched, so there is nothing to approve")
             return
         evidence = f"Invented test evidence, {self.today}: 3 of 3 resources carry the tag aws-apn-id."
-        reply = self.attempt("Ask the agent to propose Launched",
-                             lambda: self.agent.ask(launch_message(opportunity_id, evidence)))
-        if not reply:
+        asked = self.attempt("Ask the agent to propose Launched",
+                             lambda: ask_for_launch(self.agent, launch_message(opportunity_id, evidence)))
+        if not asked:
             return
+        reply, concerns = asked
+        if concerns:
+            self.report.detail(f"The agent first raised: {concerns}")
         self.report.detail(f"The agent said: {reply.text or '(nothing)'}")
         for proposal in reply.approvals:
             self.report.detail("The agent proposed: " + _show(proposal))
@@ -235,20 +238,22 @@ class Sandbox:
             self.report.bad(f"T1 failed: the deal's stage is {stage or 'unknown'}")
 
     def _link(self, opportunity_id: str) -> None:
-        created = self.attempt("Create a revenue ID with no Marketplace product",
-                               lambda: self.revenue.create_revenue_attribution(
-                                   Catalog=CATALOG, ClientToken=str(uuid.uuid4()), TenancyModel="SINGLE_TENANT",
-                                   Name=f"{TITLE} {opportunity_id}", Description="Invented data"))
+        name = f"{TITLE} {opportunity_id}"
+        created = self.attempt("Revenue ID with no Marketplace product", lambda: self._revenue_id(name))
         if not created:
             return
         revenue_id = created["Id"].rsplit("/", 1)[-1]
         self.report.detail(f"Revenue ID: {revenue_id}")
+        stage = self.attempt("Read the deal's stage", lambda: _stage(self._get(opportunity_id)))
+        if stage != "Launched":  # AWS refuses a share for any other stage
+            self.report.open(f"T2: the revenue ID exists, but AWS links it only to a Launched deal, and this one is {stage}")
+            return
         # Only the current month: AWS does not apply shares to the past.
         last = calendar.monthrange(self.today.year, self.today.month)[1]
         started = self.attempt("Give the deal this month's 100% revenue share", lambda: (
             self.revenue.start_revenue_attribution_allocations_task(
                 Catalog=CATALOG, RevenueAttributionIdentifier=revenue_id, ClientToken=str(uuid.uuid4()),
-                RevenueAttributionRevision=created.get("Revision") or "1",
+                RevenueAttributionRevision=created.get("LatestRevision") or created.get("Revision") or "1",
                 RevenueShareAllocations=[{
                     "Action": "CREATE", "EntityType": "OPPORTUNITY", "EntityIdentifier": opportunity_id,
                     "CustomerAwsAccountId": CUSTOMER_ACCOUNT, "RevenueSharePercent": "100",
@@ -259,13 +264,20 @@ class Sandbox:
             Catalog=CATALOG, RevenueAttributionIdentifier=revenue_id))
         links = [a for a in (found or {}).get("RevenueAttributionAllocationSummaries", [])
                  if a["EntityIdentifier"].rsplit("/", 1)[-1] == opportunity_id and a["Status"] == "ACTIVE"]
-        stage = self.attempt("Read the deal's stage", lambda: _stage(self._get(opportunity_id)))
         if not links:
             self.report.bad("T2 failed: the revenue ID has no active link to the deal")
-        elif stage != "Launched":
-            self.report.open(f"T2: the link works, but the deal is {stage}. T2 needs a Launched deal, so finish T1 first")
         else:
             self.report.ok("T2 passed: the revenue ID is linked to the Launched deal")
+
+    def _revenue_id(self, name: str) -> dict[str, Any]:
+        """The ID an earlier run made for this deal, or a new one."""
+        for page in self.revenue.get_paginator("list_revenue_attributions").paginate(Catalog=CATALOG):
+            for found in page.get("RevenueAttributionSummaries") or []:
+                if found.get("Name") == name:
+                    return found
+        return self.revenue.create_revenue_attribution(
+            Catalog=CATALOG, ClientToken=str(uuid.uuid4()), TenancyModel="SINGLE_TENANT", Name=name,
+            Description="Invented data")
 
     def _wait(self, revenue_id: str) -> None:
         for _ in range(30):
@@ -301,7 +313,7 @@ def deal_fields(today: date) -> dict[str, Any]:
             "ExpectedCustomerSpend": [{"Amount": "1000.00", "CurrencyCode": "USD", "Frequency": "Monthly",
                                        "TargetCompany": "AWS"}]},
         "Marketing": {"Source": "None"},
-        "LifeCycle": {"Stage": STAGES[0], "TargetCloseDate": str(today + timedelta(days=30)),
+        "LifeCycle": {"Stage": "Prospect", "TargetCloseDate": str(today + timedelta(days=30)),
                       "NextSteps": "Run the sandbox test"},
     }
 

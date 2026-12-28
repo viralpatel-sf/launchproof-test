@@ -568,3 +568,15 @@ def test_wrapped_answer_text_is_read_and_tool_output_is_not(world):
     world.on_ask = lambda: {"content": [{"type": "text", "text": "You have 3."}], "status": "complete", "sessionId": "s"}
     assert Agent(CREDS, world.url + "/mcp").ask("hi").text == "You have 3."
     assert agent_module._plain({"type": "serverToolResult", "content": {"output": "x"}})["type"] == "serverToolResult"
+
+
+def test_owner_sees_the_agents_concerns_before_approving(job, world):
+    def hesitate():
+        world.on_ask = None
+        return {"content": [{"type": "text", "text": "**Gaps**\n\nNo <b>agreement</b> on file."}], "status": "complete", "sessionId": "s-9"}
+    world.on_ask = hesitate
+    assert job.request() == 0
+    assert "raised these points first" in world.comments[-1] and "> <code>Gaps</code><br>\n> <code>No &#60;b&#62;agreement" in world.comments[-1]
+    assert [m.get("sessionId") for m in world.sent] == [None, "s-9"]
+    assert job.decisions == [] and world.stage == "Committed"
+    assert job.reply(f"/launchproof approve {job.code}") == 0 and world.stage == "Launched"

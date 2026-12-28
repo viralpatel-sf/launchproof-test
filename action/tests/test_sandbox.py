@@ -24,7 +24,7 @@ class Aws(World):
     def __init__(self):
         super().__init__()
         self.deal, self.calls, self.shares, self.deny, self.conflicts = None, [], [], {}, 0
-        self.submission = {"TaskStatus": "COMPLETE"}
+        self.submission, self.revenue = {"TaskStatus": "COMPLETE"}, []
         self.task, self.solutions = {"Status": "COMPLETE"}, ["S-0000001"]
 
     def client(self, service):
@@ -50,7 +50,7 @@ class Aws(World):
         return getattr(self, "do_" + operation)(p)
 
     def do_ListOpportunities(self, p): return {"OpportunitySummaries": []}
-    def do_ListRevenueAttributions(self, p): return {}
+    def do_ListRevenueAttributions(self, p): return {"RevenueAttributionSummaries": self.revenue}
 
     def do_CreateOpportunity(self, p):
         self.deal = {k: v for k, v in p.items() if k not in ("ClientToken", "Origin")}
@@ -94,11 +94,12 @@ class Aws(World):
 
     def do_CreateRevenueAttribution(self, p):
         assert "ProductIdentifier" not in p  # the point of T2
+        self.revenue = [{"Id": RA, "Name": p["Name"], "TenancyModel": "SINGLE_TENANT", "LatestRevision": "1"}]
         return {"Id": f"arn:aws:partnercentral:us-east-1:999988887777:catalog/Sandbox/revenue-attribution/{RA}",
                 "Revision": "1"}
 
     def do_StartRevenueAttributionAllocationsTask(self, p):
-        assert p["RevenueAttributionIdentifier"] == RA
+        assert p["RevenueAttributionIdentifier"] == RA and self.stage == "Launched"  # AWS refuses other stages
         self.shares = p["RevenueShareAllocations"]
         return {"TaskId": "t", "Status": "IN_PROGRESS"}
 
@@ -156,13 +157,13 @@ def test_without_approval_the_deal_is_not_launched(aws):
     assert sandbox.main(["test"]) == 1
     text = aws.summary.read_text()
     assert aws.stage == "Committed" and decisions(aws) == []
-    assert "waiting for your approval" in text and "T2 needs a Launched deal" in text and "passed" not in text
+    assert "waiting for your approval" in text and "only to a Launched deal" in text and "passed" not in text
 
 
 def test_second_run_reuses_the_deal(aws):
     sandbox.main(["test"])
     assert sandbox.main(["test", "--opportunity", OPP, "--approve", "true"]) == 0
-    assert aws.calls.count("CreateOpportunity") == 1
+    assert aws.calls.count("CreateOpportunity") == 1 and aws.calls.count("CreateRevenueAttribution") == 1
 
 
 def test_never_touches_a_deal_it_did_not_create(aws):
@@ -214,10 +215,10 @@ def test_update_gives_up_on_a_lasting_conflict(aws):
     assert "busy" in aws.summary.read_text()
 
 
-def test_t2_runs_even_when_t1_fails(aws):
+def test_t2_makes_a_revenue_id_even_when_t1_fails(aws):
     aws.change = {"opportunityId": OPP}
     sandbox.main(["test", "--approve", "true"])
-    assert "the link works, but the deal is Committed" in aws.summary.read_text()
+    assert "this one is Committed" in aws.summary.read_text() and aws.revenue and not aws.shares
 
 
 def test_failed_share_is_reported(aws):
@@ -312,3 +313,20 @@ def test_submission_that_never_finishes_stops(aws):
     aws.submission = {"TaskStatus": "IN_PROGRESS"}
     assert sandbox.main(["test"]) == 1
     assert "still submitting" in aws.summary.read_text() and aws.sent == []
+
+
+def hesitant(aws, then=None):
+    """The real agent's first answer: a list of concerns and a question, with no proposal."""
+    def answer():
+        aws.on_ask = then
+        return {"content": [{"type": "text", "text": "No Marketplace offer."}], "status": "complete", "sessionId": "s-9"}
+    aws.on_ask = answer
+
+
+def test_agent_with_concerns_gets_one_follow_up(aws):
+    hesitant(aws)
+    assert sandbox.main(["test"]) == 1
+    assert aws.sent[1]["sessionId"] == "s-9" and len(aws.sent) == 2
+    text = aws.summary.read_text()
+    assert "first raised: No Marketplace offer." in text and "waiting for your approval" in text
+    assert decisions(aws) == [] and aws.stage == "Committed"
