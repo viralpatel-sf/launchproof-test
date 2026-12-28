@@ -16,6 +16,12 @@ inputs:
   costs:
     description: Optional path to an Infracost breakdown JSON file
     default: ""
+  partner-central:
+    description: Set to true to read the deal from Partner Central (Sandbox), after signing in to the partner account
+    default: "false"
+  explain-model:
+    description: Optional Claude model ID on Amazon Bedrock, to explain a failure in plain words. It never affects the result
+    default: ""
   github-token:
     description: Token with pull-requests write access
     default: ${{ github.token }}
@@ -24,9 +30,23 @@ runs:
   steps:
     - shell: bash
       # -P stops Python from importing files out of the pull request's checkout.
-      run: python3 -P -m launchproof.pr --plan "$LP_PLAN" --no-changes "$LP_NO_CHANGES" --workspace "$LP_WORKSPACE" --config "$LP_CONFIG" --costs "$LP_COSTS"
+      run: |
+        lib="$RUNNER_TEMP/launchproof-pr-lib"
+        packages=()
+        if [ "$LP_NO_CHANGES" != true ]; then
+          if [ "$LP_PARTNER_CENTRAL" = true ]; then packages+=(boto3==1.44.5); fi
+          if [ -n "$LP_EXPLAIN_MODEL" ]; then packages+=('anthropic[bedrock]==2.25.0'); fi
+        fi
+        if [ "${#packages[@]}" -gt 0 ]; then
+          python3 -P -m pip install --quiet --disable-pip-version-check --target "$lib" "${packages[@]}" ||
+            echo "::warning::LaunchProof could not install its optional libraries. The tag check still runs."
+        fi
+        export PYTHONPATH="$LP_HOME:$lib"
+        python3 -P -m launchproof.pr --plan "$LP_PLAN" --no-changes "$LP_NO_CHANGES" --workspace "$LP_WORKSPACE" --config "$LP_CONFIG" --costs "$LP_COSTS" --partner-central "$LP_PARTNER_CENTRAL" --explain-model "$LP_EXPLAIN_MODEL"
       env:
-        PYTHONPATH: ${{ github.action_path }}
+        LP_HOME: ${{ github.action_path }}
+        LP_PARTNER_CENTRAL: ${{ inputs.partner-central }}
+        LP_EXPLAIN_MODEL: ${{ inputs.explain-model }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         LP_PLAN: ${{ inputs.plan }}
         LP_NO_CHANGES: ${{ inputs.no-changes }}
