@@ -29,3 +29,7 @@ provider "aws" {
 resource "aws_sqs_queue" "orders" {
   name = "launchproof-test-orders"
 }
+
+resource "aws_sqs_queue" "returns" {
+  name = "launchproof-test-returns"
+}
