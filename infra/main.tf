@@ -37,3 +37,7 @@ resource "aws_sqs_queue" "r" {
 resource "aws_sqs_queue" "reports" {
   name = "reports"
 }
+
+resource "aws_sqs_queue" "alerts" {
+  name = "alerts"
+}
