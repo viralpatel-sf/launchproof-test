@@ -167,7 +167,7 @@ def _layout(value: Any, depth: int = 0) -> str:
         return "{" + ", ".join(f"{str(k)[:40]}: " + (v[:40] if k in ("type", "status") and isinstance(v, str)
                                                       else _layout(v, depth + 1)) for k, v in list(value.items())[:20]) + "}"
     if isinstance(value, list) and depth < 6:
-        return "[" + ", ".join(_layout(v, depth + 1) for v in value[:5]) + "]"
+        return "[" + ", ".join(_layout(v, depth + 1) for v in value[:40]) + "]"
     if isinstance(value, str):
         try:
             inner = json.loads(value)
