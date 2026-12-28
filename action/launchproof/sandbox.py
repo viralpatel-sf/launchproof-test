@@ -25,7 +25,6 @@ from .launch import Stop, _show, _stage, check_proposal, launch_message
 
 TITLE = "LaunchProof sandbox test"
 CUSTOMER_ACCOUNT = "111122223333"  # the example account ID from AWS's documentation
-TEST_SOLUTION = "S-1234567"  # AWS's default solution for sandbox tests
 STAGES = ["Qualified", "Technical Validation", "Business Validation", "Committed"]
 
 
@@ -101,9 +100,8 @@ class Sandbox:
         if opportunity_id:
             deal = self.attempt(f"Reuse deal {opportunity_id}", lambda: self._reuse(opportunity_id))
         else:
-            opportunity_id = self.attempt("Create an invented deal", self._create)
-            deal = opportunity_id and self._prepare(opportunity_id)
-        if not deal:
+            deal = opportunity_id = self.attempt("Create an invented deal", self._create)
+        if not deal or not self._prepare(opportunity_id):
             self.report.bad("T1 and T2 did not run, because there is no deal to test with")
             return
         self.report.head("T1: launch after approval")
@@ -126,20 +124,40 @@ class Sandbox:
         return found["Id"]
 
     def _prepare(self, opportunity_id: str) -> bool:
-        """Submits the deal, plays AWS's part by approving it, then moves it to Committed."""
-        steps = [
-            ("Attach AWS's test solution", lambda: self.selling.associate_opportunity(
-                Catalog=CATALOG, OpportunityIdentifier=opportunity_id, RelatedEntityType="Solutions",
-                RelatedEntityIdentifier=TEST_SOLUTION)),
-            ("Submit the deal to AWS", lambda: self.selling.submit_opportunity(
-                Catalog=CATALOG, Identifier=opportunity_id, InvolvementType="Co-Sell", Visibility="Full")),
-            ("Simulate AWS approving the deal", lambda: self._update(opportunity_id, ReviewStatus="Approved")),
-            *[(f"Move the deal to {stage}", lambda stage=stage: self._update(opportunity_id, Stage=stage))
-              for stage in STAGES[1:]],
-        ]
+        """Submits the deal, plays AWS's part by approving it, then moves it to Committed.
+
+        Skips whatever an earlier run already did.
+        """
+        found = self.attempt("Read the deal", lambda: self._get(opportunity_id))
+        if found is None:
+            return False
+        review, stage = (found.get("LifeCycle") or {}).get("ReviewStatus"), _stage(found)
+        steps: list[tuple[str, Callable[[], Any]]] = []
+        if not (found.get("RelatedEntityIdentifiers") or {}).get("Solutions"):
+            steps.append(("Attach a solution", lambda: self._attach_solution(opportunity_id)))
+        if review == "Pending Submission":
+            steps.append(("Submit the deal to AWS", lambda: self.selling.submit_opportunity(
+                Catalog=CATALOG, Identifier=opportunity_id, InvolvementType="Co-Sell", Visibility="Full")))
+        if review != "Approved":
+            steps.append(("Simulate AWS approving the deal",
+                          lambda: self._update(opportunity_id, ReviewStatus="Approved")))
+        if stage in STAGES:
+            steps += [(f"Move the deal to {later}", lambda later=later: self._update(opportunity_id, Stage=later))
+                      for later in STAGES[STAGES.index(stage) + 1:]]
         return all(self.attempt(name, action) is not None for name, action in steps)
 
-    def _update(self, opportunity_id: str, **life_cycle: str) -> None:
+    def _attach_solution(self, opportunity_id: str) -> None:
+        # AWS's docs suggest S-1234567 for sandbox tests, but the sandbox refuses it.
+        active = self.selling.list_solutions(Catalog=CATALOG, Status=["Active"], MaxResults=1)["SolutionSummaries"]
+        solution = active[0]["Id"] if active else "Other"
+        self.report.detail(f"Solution: {solution}")
+        if not active:
+            self._update(opportunity_id, {"OtherSolutionDescription": "Invented solution for a sandbox test"})
+        self.selling.associate_opportunity(
+            Catalog=CATALOG, OpportunityIdentifier=opportunity_id, RelatedEntityType="Solutions",
+            RelatedEntityIdentifier=solution)
+
+    def _update(self, opportunity_id: str, project: Optional[dict[str, str]] = None, /, **life_cycle: str) -> None:
         # AWS clears any field an update leaves out, so send back everything it gave us.
         from botocore.exceptions import ClientError
         allowed = self.selling.meta.service_model.operation_model("UpdateOpportunity").input_shape.members
@@ -147,6 +165,8 @@ class Sandbox:
             found = self._get(opportunity_id)
             body = {k: v for k, v in found.items() if k in allowed and k != "Catalog"}
             body["LifeCycle"] = {**(found.get("LifeCycle") or {}), **life_cycle}
+            if project:
+                body["Project"] = {**(found.get("Project") or {}), **project}
             try:
                 self.selling.update_opportunity(**body, Catalog=CATALOG, Identifier=opportunity_id)
                 break

@@ -24,7 +24,7 @@ class Aws(World):
     def __init__(self):
         super().__init__()
         self.deal, self.calls, self.shares, self.deny, self.conflicts = None, [], [], {}, 0
-        self.task = {"Status": "COMPLETE"}
+        self.task, self.solutions = {"Status": "COMPLETE"}, ["S-0000001"]
 
     def client(self, service):
         made = boto3.client(service, region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
@@ -57,12 +57,19 @@ class Aws(World):
         self.deal["LifeCycle"] = {**p["LifeCycle"], "ReviewStatus": "Pending Submission"}
         return {"Id": OPP}
 
+    def do_ListSolutions(self, p):
+        assert p["Status"] == ["Active"]
+        return {"SolutionSummaries": [{"Id": i} for i in self.solutions]}
+
     def do_AssociateOpportunity(self, p):
-        self.solution = p["RelatedEntityIdentifier"]
+        wanted = p["RelatedEntityIdentifier"]
+        if wanted not in self.solutions and not (wanted == "Other" and self.deal["Project"].get("OtherSolutionDescription")):
+            raise ClientError({"Error": {"Code": "ValidationException", "Message": "not Valid"}}, "AssociateOpportunity")
+        self.deal["RelatedEntityIdentifiers"] = {"Solutions": [wanted]}
         return {}
 
     def do_SubmitOpportunity(self, p):
-        assert self.solution
+        assert self.deal["RelatedEntityIdentifiers"]["Solutions"] and self.deal["LifeCycle"]["ReviewStatus"] == "Pending Submission"
         self.deal["LifeCycle"]["ReviewStatus"] = "Submitted"
         return {}
 
@@ -74,7 +81,8 @@ class Aws(World):
         if self.conflicts:
             self.conflicts -= 1
             raise ClientError({"Error": {"Code": "ConflictException", "Message": "busy"}}, "UpdateOpportunity")
-        assert p["Customer"] == self.deal["Customer"] and p["Project"] == self.deal["Project"]  # nothing wiped
+        assert p["Customer"] == self.deal["Customer"] and p["Project"].items() >= self.deal["Project"].items()  # nothing wiped
+        self.deal["Project"] = p["Project"]
         self.deal["LifeCycle"] = p["LifeCycle"]
         return {}
 
@@ -270,3 +278,19 @@ def test_update_that_aws_ignores_is_not_a_pass(aws):
 def test_no_line_can_be_a_workflow_command(aws, capsys):
     sandbox.Report().ok("fine\n::error::boo")
     assert "\n::" not in capsys.readouterr().out
+
+
+def test_without_a_solution_it_uses_other(aws):
+    aws.solutions = []
+    assert sandbox.main(["test", "--approve", "true"]) == 0
+    assert aws.deal["RelatedEntityIdentifiers"]["Solutions"] == ["Other"]
+
+
+@pytest.mark.parametrize("step", ["ListSolutions", "AssociateOpportunity", "SubmitOpportunity", "UpdateOpportunity"])
+def test_a_stopped_run_can_be_resumed(aws, step):
+    aws.deny = {step: "not yet"}
+    assert sandbox.main(["test"]) == 1
+    aws.deny, aws.calls = {}, []
+    assert sandbox.main(["test", "--opportunity", OPP, "--approve", "true"]) == 0
+    assert "CreateOpportunity" not in aws.calls
+    assert ("SubmitOpportunity" in aws.calls) == (step != "UpdateOpportunity")
