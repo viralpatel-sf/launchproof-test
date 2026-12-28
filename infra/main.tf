@@ -20,7 +20,6 @@ provider "aws" {
   default_tags {
     tags = {
       owner        = "data-team"
-      "aws-apn-id" = "ra-n6etkly5ab56m"
       project      = "launchproof-test"
     }
   }
