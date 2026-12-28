@@ -86,7 +86,11 @@ class Aws(World):
         if self.conflicts:
             self.conflicts -= 1
             raise ClientError({"Error": {"Code": "ConflictException", "Message": "busy"}}, "UpdateOpportunity")
-        assert p["Customer"] == self.deal["Customer"] and p["Project"].items() >= self.deal["Project"].items()  # nothing wiped
+        if self.deal["LifeCycle"]["ReviewStatus"] == "Pending Submission":  # names may change until it is submitted
+            assert p["Customer"]["Account"].keys() == self.deal["Customer"]["Account"].keys()
+            self.deal["Customer"] = p["Customer"]
+        else:
+            assert p["Customer"] == self.deal["Customer"] and p["Project"].items() >= self.deal["Project"].items()  # nothing wiped
         self.deal["Project"] = p["Project"]
         self.deal["LifeCycle"] = p["LifeCycle"]
         return {}
@@ -449,3 +453,11 @@ def test_template_permissions_are_narrow():
                      "StartRevenueAttributionAllocationsTask", "GetRevenueAttributionAllocationsTask"}
     for s in statements("test-account", "PlanRole"):
         assert all(a.split(":")[1].startswith(("Get", "List")) for a in actions(s))
+
+
+def test_launch_test_deal_does_not_look_like_an_earlier_one(aws):
+    assert sandbox.main(["deal", "--role", ROLE]) == 0
+    account = aws.deal["Customer"]["Account"]
+    assert OPP in account["CompanyName"] and OPP in aws.deal["Project"]["Title"] and OPP.lower() in account["WebsiteUrl"]
+    assert account["AwsAccountId"] == "444455556666" and account["Address"]["CountryCode"] == "US"  # the rest is kept
+    assert aws.calls.index("UpdateOpportunity") < aws.calls.index("StartEngagementFromOpportunityTask")
