@@ -1,8 +1,10 @@
-"""Launch job (F13 to F18) and overview (F23). Run by launch/action.yml:
+"""Setup (F2), launch job (F13 to F18), monthly share (F20, F21) and overview (F23). Run by launch/action.yml:
 
+setup     by hand, once per deal: create its revenue ID and write it to the config file
 evidence  after a deploy, with the customer account's role: read live tags back
 request   with the partner account's role: ask the agent to propose Launched
-reply     on a pull request comment: approve, reject or correct the proposal
+reply     on a pull request comment: approve, reject or correct the proposal,
+          or record the month's revenue share
 overview  on a schedule: write one page that lists every deal
 
 Exit codes: 0 done, 1 stopped for a reason a person must look at, 2 could not run.
@@ -18,6 +20,7 @@ import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Callable, Iterator, Optional
 
 from . import config, evidence as ev, overview
@@ -25,15 +28,13 @@ from .agent import CATALOG, Agent, AgentError, Reply
 from .comment import code
 from .config import Deal
 from .github import GitHub
+from .revenue import Stop, open_month, record_share, set_up
 from .store import Conflict, Deals, Store
 
 SESSION_LIFE = timedelta(hours=47)  # AWS ends sessions at 48 hours
 MAX_FIELDS, MAX_VALUE, MAX_TOTAL, MAX_NOTE, MAX_CONCERNS = 40, 1000, 6000, 1000, 3000
+_SHARE = re.compile(r"/launchproof\s+share\s+([0-9]{1,3}(?:\.[0-9]{1,2})?)\s*%?(?:\s+([0-9]{4}-[0-9]{2}))?(?:\s+(\S+))?")
 _COMMAND = re.compile(r"/launchproof\s+(approve|reject|correct)\s+([0-9a-f]{8})(?:\s+(.*))?", re.S)
-
-
-class Stop(RuntimeError):
-    """A person must look at this. The message is shown on the pull request."""
 
 
 @dataclass
@@ -44,6 +45,7 @@ class Aws:
     selling: Callable[[], Any]
     s3: Callable[[], Any]
     agent: Callable[[], Agent]
+    revenue: Callable[[], Any]
 
 
 def real_aws() -> Aws:
@@ -54,13 +56,14 @@ def real_aws() -> Aws:
         tagging=lambda region: session.client("resourcegroupstaggingapi", region_name=region),
         selling=lambda: session.client("partnercentral-selling"),
         s3=lambda: session.client("s3", region_name=os.environ.get("LP_BUCKET_REGION") or "us-east-1"),
-        agent=lambda: Agent(session.get_credentials().get_frozen_credentials()))
+        agent=lambda: Agent(session.get_credentials().get_frozen_credentials()),
+        revenue=lambda: session.client("partnercentral-revenue-measurement"))
 
 
 def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
          now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> int:
     parser = argparse.ArgumentParser(prog="launchproof.launch")
-    parser.add_argument("command", choices=["evidence", "request", "reply", "overview"])
+    parser.add_argument("command", choices=["setup", "evidence", "request", "reply", "overview"])
     parser.add_argument("--config", default=".launchproof.toml")
     parser.add_argument("--workspace", default="")
     parser.add_argument("--state", default="", help="output of `terraform show -json` after the apply")
@@ -70,9 +73,11 @@ def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
     parser.add_argument("--output", default="deals.html", help="where overview writes its page")
     args = parser.parse_args(argv)
     try:
-        with open(args.config, encoding="utf-8") as handle:
+        with open(args.config, encoding="utf-8", newline="") as handle:  # setup keeps the line endings
             text = handle.read()
         aws = aws or real_aws()
+        if args.command == "setup":
+            return _setup(args, text, aws)
         if args.command == "evidence":
             return _evidence(args, config.parse(text, args.workspace), aws, now())
         if not args.state_bucket:
@@ -87,6 +92,20 @@ def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
     except Exception as error:
         print(f"launchproof: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
+
+
+def _setup(args: argparse.Namespace, text: str, aws: Aws) -> int:
+    try:
+        changed, revenue_id, created = set_up(text, args.workspace, aws.selling(), aws.revenue())
+    except (Stop, config.ConfigError) as error:
+        print(f"launchproof: {error}", file=sys.stderr)
+        return 1
+    if changed != text:
+        with open(args.config, "w", encoding="utf-8", newline="") as handle:
+            handle.write(changed)
+    print(f"{'Created' if created else 'Found'} revenue ID {revenue_id}. "
+          + ("It is now in the config file." if changed != text else "The config file already has it."))
+    return 0
 
 
 # --- After the deploy ---
@@ -145,6 +164,9 @@ def _reply(args: argparse.Namespace, text: str, aws: Aws, github: GitHub, now: d
         print(f"{person} is not a deal owner, so the comment was ignored.")
         return 0
 
+    if re.match(r"/launchproof\s+share\b", body):
+        return _share(args, body, [d for d in deals if d.deal_owner.lower() == person.lower()], aws, github, store,
+                      pull, person, now)
     match = _COMMAND.fullmatch(body.strip())
     note = " ".join((match[3] or "").split()) if match else ""
     # "approve" takes no note: "approve CODE but change the date" is not an approval.
@@ -180,6 +202,51 @@ def _reply(args: argparse.Namespace, text: str, aws: Aws, github: GitHub, now: d
         flow.say(f"## ⚠️ Check this deal by hand\n\n{code(error, MAX_VALUE)}\n\n{flow.stage_now()} "
                  f"Request {code(wanted)} can't be used again. Rerun the deploy workflow to make a new one.")
         return 1
+
+
+def _share(args: argparse.Namespace, body: str, deals: list[Deal], aws: Aws, github: GitHub, store: Store,
+           pull: int, person: str, now: datetime) -> int:
+    """The owner's comment is the approval: it names the exact percentage (F20)."""
+    match = _SHARE.fullmatch(body.strip())
+    if not match:
+        github.comment(pull, "I couldn't read that. For example, to give this deal 100% of this month:\n\n"
+                             "```\n/launchproof share 100\n```\n\nYou can add a month and a workspace: "
+                             "`/launchproof share 40 2026-12 default`")
+        return 0
+    if match[3]:
+        deals = [d for d in deals if d.workspace == match[3]]
+    elif len(deals) > 1:  # prefer the deal that was launched on this pull request
+        deals = [d for d in deals if store.load(d.workspace)[0]] or deals
+    if len(deals) != 1:
+        github.comment(pull, "I can't tell which deal you mean. Add its workspace and month, for example: "
+                             "`/launchproof share 40 2026-12 default`")
+        return 0
+    flow, percent = Flow(args, deals[0], aws, github, pull, now), Decimal(match[1])
+    deal, details = flow.deal, {"workspace": deals[0].workspace, "percent": match[1], "revenue_id": deals[0].revenue_id}
+    try:
+        month = open_month(match[2], now.astimezone(timezone.utc).date())
+        details["month"] = f"{month:%Y-%m}"
+        stage = _stage(flow.opportunity())
+        if stage != "Launched":
+            raise Stop(f"AWS links revenue only to a Launched deal, and {deal.opportunity_id} is {stage}.")
+        store.log("share_requested", person, **details)
+        share = record_share(aws.revenue(), deal.revenue_id, deal.opportunity_id, deal.customer_account_id, month, percent)
+    except Exception as error:
+        store.log("share_failed", person, **details, reason=str(error))
+        github.comment(pull, f"## ❌ The revenue share was not confirmed\n\n{code(error, MAX_VALUE)}")
+        if isinstance(error, Stop):
+            return 1
+        raise
+    store.log("share_recorded", person, **details, action=share.action, total=str(share.total))
+    title = "was already recorded" if share.action == "unchanged" else f"{share.action}"
+    github.comment(pull, "\n".join([
+        f"## ✅ Revenue share {title}", "", "Read back from Partner Central:", "",
+        "| Deal | Customer account | Month | Share | Month's total |", "|---|---|---|---|---|",
+        f"| {code(deal.opportunity_id)} | {code(deal.customer_account_id)} | {share.month:%Y-%m} | {share.percent}% "
+        f"| {share.total}% |", "",
+        f"Revenue ID {code(deal.revenue_id)}. {100 - share.total}% of this month is left. "
+        "AWS needs a share for every month, so send this command again next month."]))
+    return 0
 
 
 class Flow:
@@ -281,7 +348,9 @@ class Flow:
         if stage == "Launched":  # believe Partner Central, not the agent's words
             self.store.log("launched", record["decided_by"], code=record["code"])
             self.say(f"## 🚀 {code(self.deal.name)} is Launched\n\nApproved by {code(record['decided_by'])}. "
-                     f"Partner Central confirms that {code(self.deal.opportunity_id)} is now {code(stage)}.")
+                     f"Partner Central confirms that {code(self.deal.opportunity_id)} is now {code(stage)}.\n\n"
+                     "**Next:** link this month's AWS usage to the deal. Reply with the share that belongs to it:\n\n"
+                     "```\n/launchproof share 100\n```")
             return 0
         if reply.approvals:
             self.publish(reply, record["evidence"], opportunity)
@@ -318,6 +387,7 @@ class Flow:
                  *(["**The agent raised these points first. Read them before you approve:**", "",
                     *(f"> {code(line.replace('**', ''), MAX_VALUE)}<br>" for line in concerns[:MAX_CONCERNS].splitlines()
                       if line.strip()), ""] if concerns else []),
+                 "AWS also sets the deal's target close date to the launch day.", "",
                  "Reply with one of these:", "", _usage(record["code"]), "",
                  f"<sub>Sandbox catalog · tool {code(record['tool_name'])} · "
                  f"deployed commit {html.escape(record['evidence']['commit'][:12])}</sub>"]

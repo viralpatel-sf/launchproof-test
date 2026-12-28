@@ -11,17 +11,19 @@ Exit codes: 0 all passed, 1 something failed or is still open, 2 could not run.
 from __future__ import annotations
 
 import argparse
-import calendar
 import os
 import re
 import sys
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Callable, Optional
 
 from .agent import CATALOG, Agent, AgentError
-from .launch import Stop, _flatten, _show, _stage, ask_for_launch, check_proposal, launch_message, other_changes
+from .config import ConfigError
+from .launch import _flatten, _show, _stage, ask_for_launch, check_proposal, launch_message, other_changes
+from .revenue import Stop, open_month, record_share, set_up
 
 TITLE = "LaunchProof sandbox test"
 CUSTOMER_ACCOUNT = "111122223333"  # the example account ID from AWS's documentation
@@ -73,7 +75,7 @@ class Sandbox:
         from botocore.exceptions import BotoCoreError, ClientError
         try:
             result = action()
-        except (ClientError, BotoCoreError, AgentError, Stop) as error:
+        except (ClientError, BotoCoreError, AgentError, ConfigError, Stop) as error:
             self.report.bad(f"{name}: failed")
             self.report.detail(_explain(error))
             return None
@@ -271,58 +273,34 @@ class Sandbox:
             self.report.bad(f"T1 failed: the deal's stage is {_stage(after)}")
 
     def _link(self, opportunity_id: str) -> None:
-        name = f"{TITLE} {opportunity_id}"
-        created = self.attempt("Revenue ID with no Marketplace product", lambda: self._revenue_id(name))
-        if not created:
+        """Runs the product's own setup and share code on the invented deal."""
+        text = (f'# Invented\n[workspaces.default]\nopportunity_id = "{opportunity_id}"\n'
+                f'customer_account_id = "{CUSTOMER_ACCOUNT}"\ndeal_owner = "octocat"\n')
+        first = self.attempt("Setup makes a revenue ID with no Marketplace product",
+                             lambda: set_up(text, "default", self.selling, self.revenue))
+        if not first:
             return
-        revenue_id = created["Id"].rsplit("/", 1)[-1]
-        self.report.detail(f"Revenue ID: {revenue_id}")
+        self.report.detail(f"Revenue ID: {first[1]} ({'created now' if first[2] else 'from an earlier run'})")
+        again = self.attempt("Run setup again without the ID in the config file",
+                             lambda: set_up(text, "default", self.selling, self.revenue))
+        if not again:
+            return
+        if again[1:] != (first[1], False):
+            self.report.bad(f"The second setup gave {again[1]}, so there may be two IDs")
+            return
+        self.report.ok("The second setup found the same ID and created nothing")
         stage = self.attempt("Read the deal's stage", lambda: _stage(self._get(opportunity_id)))
         if stage != "Launched":  # AWS refuses a share for any other stage
             self.report.open(f"T2: the revenue ID exists, but AWS links it only to a Launched deal, and this one is {stage}")
             return
-        # Only the current month: AWS does not apply shares to the past.
-        last = calendar.monthrange(self.today.year, self.today.month)[1]
-        started = self.attempt("Give the deal this month's 100% revenue share", lambda: (
-            self.revenue.start_revenue_attribution_allocations_task(
-                Catalog=CATALOG, RevenueAttributionIdentifier=revenue_id, ClientToken=str(uuid.uuid4()),
-                RevenueAttributionRevision=created.get("LatestRevision") or created.get("Revision") or "1",
-                RevenueShareAllocations=[{
-                    "Action": "CREATE", "EntityType": "OPPORTUNITY", "EntityIdentifier": opportunity_id,
-                    "CustomerAwsAccountId": CUSTOMER_ACCOUNT, "RevenueSharePercent": "100",
-                    "EffectiveFrom": f"{self.today:%Y-%m}-01", "EffectiveUntil": f"{self.today:%Y-%m}-{last:02d}"}])))
-        if not started or not self.attempt("AWS finished processing the share", lambda: self._wait(revenue_id)):
-            return
-        found = self.attempt("Read the link back", lambda: self.revenue.list_revenue_attribution_allocations(
-            Catalog=CATALOG, RevenueAttributionIdentifier=revenue_id))
-        links = [a for a in (found or {}).get("RevenueAttributionAllocationSummaries", [])
-                 if a["EntityIdentifier"].rsplit("/", 1)[-1] == opportunity_id and a["Status"] == "ACTIVE"]
-        if not links:
-            self.report.bad("T2 failed: the revenue ID has no active link to the deal")
-        else:
-            self.report.ok("T2 passed: the revenue ID is linked to the Launched deal")
-
-    def _revenue_id(self, name: str) -> dict[str, Any]:
-        """The ID an earlier run made for this deal, or a new one."""
-        for page in self.revenue.get_paginator("list_revenue_attributions").paginate(Catalog=CATALOG):
-            for found in page.get("RevenueAttributionSummaries") or []:
-                if found.get("Name") == name:
-                    return found
-        return self.revenue.create_revenue_attribution(
-            Catalog=CATALOG, ClientToken=str(uuid.uuid4()), TenancyModel="SINGLE_TENANT", Name=name,
-            Description="Invented data")
-
-    def _wait(self, revenue_id: str) -> None:
-        for _ in range(30):
-            task = self.revenue.get_revenue_attribution_allocations_task(
-                Catalog=CATALOG, RevenueAttributionIdentifier=revenue_id)
-            if task["Status"] == "COMPLETE" and not task.get("ErrorDetailList"):
+        month = open_month(None, self.today)
+        for percent in ("60", "100"):  # the second one changes the first
+            share = self.attempt(f"Record a {percent}% share for {month:%Y-%m} and read it back", lambda: record_share(
+                self.revenue, first[1], opportunity_id, CUSTOMER_ACCOUNT, month, Decimal(percent), self.sleep))
+            if not share:
                 return
-            if task["Status"] != "IN_PROGRESS":
-                errors = [f"{e['ErrorCode']}: {e['ErrorMessage']}" for e in task.get("ErrorDetailList") or []]
-                raise Stop("; ".join(errors) or task.get("Description") or f"the task ended as {task['Status']}")
-            self.sleep(5)
-        raise Stop("AWS was still processing the share after two and a half minutes.")
+            self.report.detail(f"{share.action}: this deal {share.percent}%, month total {share.total}%")
+        self.report.ok("T2 passed: the revenue ID is linked to the Launched deal")
 
 
 def deal_fields(today: date) -> dict[str, Any]:

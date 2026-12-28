@@ -14,6 +14,7 @@ from botocore.credentials import Credentials
 from botocore.exceptions import ClientError
 from botocore.validate import validate_parameters
 
+from fake_revenue import Revenue
 from launchproof import agent as agent_module
 from launchproof import launch
 from launchproof.agent import Agent, AgentError
@@ -186,7 +187,7 @@ class Tagging:
 
 class Job:
     def __init__(self, tmp_path, monkeypatch, world):
-        self.dir, self.world, self.s3 = tmp_path, world, FakeS3()
+        self.dir, self.world, self.s3, self.revenue = tmp_path, world, FakeS3(), Revenue(lambda: world.stage)
         self.sleeps, self.account, self.tagging = [], ACCOUNT, Tagging({arn("q"): {KEY: VALUE}})
         (tmp_path / "c.toml").write_text(CONFIG)
         for name, value in {"GITHUB_API_URL": world.url, "GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t",
@@ -194,7 +195,8 @@ class Job:
             monkeypatch.setenv(name, value)
         monkeypatch.setattr("launchproof.evidence.time.sleep", self.sleeps.append)
         self.aws = launch.Aws(lambda: self.account, self.tagging, lambda: world, lambda: self.s3,
-                              lambda: Agent(CREDS, world.url + "/mcp", self.sleeps.append))
+                              lambda: Agent(CREDS, world.url + "/mcp", self.sleeps.append),
+                              self.revenue.client)
 
     def run(self, command, *extra, now=NOW):
         return launch.main([command, "--config", str(self.dir / "c.toml"), "--workspace", "default",

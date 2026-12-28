@@ -2,10 +2,10 @@ name: LaunchProof launch
 description: Reads tags back after a deploy and asks a person to approve the Partner Central update
 inputs:
   command:
-    description: evidence, request, reply or overview
+    description: setup, evidence, request, reply or overview
     required: true
   workspace:
-    description: Terraform workspace, for evidence and request
+    description: Terraform workspace, for setup, evidence and request
     default: ""
   state:
     description: Output of `terraform show -json` after the apply, for evidence

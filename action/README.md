@@ -42,6 +42,29 @@ Limit the partner role's trust policy to workflows on the main branch, so that a
 
 Some resource types cannot be read by AWS's tagging API. The evidence lists them as "not verified".
 
+## Create the revenue ID
+
+The revenue ID is the tag's value, so create it before the first tagged deploy.
+
+1. Copy `examples/launchproof-setup.yml` to `.github/workflows/`, and replace `YOUR-ORG` and `COMMIT-SHA`.
+2. Add the deal to `.launchproof.toml` without a `revenue_id` line.
+3. Run the **LaunchProof setup** workflow. It creates the ID and pushes the config change to a new branch. Open the pull request from the link on the run page.
+
+Running it again finds the same ID instead of making another. The partner role also needs `partnercentral:CreateRevenueAttribution`, `ListRevenueAttributions` and `GetRevenueAttribution`.
+
+## Record the monthly revenue share
+
+AWS links revenue to a deal one month at a time, and only once the deal is Launched. The deal owner comments on the deal's pull request:
+
+```
+/launchproof share 100
+/launchproof share 40 2026-12 default
+```
+
+The second form names a month and a workspace. The comment is the approval, so only the deal owner's counts. LaunchProof reads the entry back from AWS before it reports success. If other deals on the same revenue ID would take the month above 100%, nothing is recorded, and the reply shows the total and what is left.
+
+You can record this month, or last month until the 7th (UTC). A new percentage replaces the old one. The partner role also needs `partnercentral:ListRevenueAttributionAllocations`, `StartRevenueAttributionAllocationsTask` and `GetRevenueAttributionAllocationsTask`.
+
 ## Set up the deals overview
 
 One page lists every open sandbox deal as covered, at risk or missing an account ID, with a link to its pull request. Deals that no deploy has confirmed yet are listed separately, never as covered.

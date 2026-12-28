@@ -9,6 +9,7 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 
+from fake_revenue import Revenue
 from launchproof import sandbox
 from launchproof.agent import Agent
 from test_launch import CREDS, OPP, World, checked
@@ -23,9 +24,8 @@ class Aws(World):
 
     def __init__(self):
         super().__init__()
-        self.deal, self.calls, self.shares, self.deny, self.conflicts = None, [], [], {}, 0
-        self.submission, self.revenue = {"TaskStatus": "COMPLETE"}, []
-        self.task, self.solutions = {"Status": "COMPLETE"}, ["S-0000001"]
+        self.deal, self.calls, self.deny, self.conflicts = None, [], {}, 0
+        self.submission, self.solutions, self.revenue = {"TaskStatus": "COMPLETE"}, ["S-0000001"], Revenue(lambda: self.stage)
 
     def client(self, service):
         made = boto3.client(service, region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
@@ -50,7 +50,6 @@ class Aws(World):
         return getattr(self, "do_" + operation)(p)
 
     def do_ListOpportunities(self, p): return {"OpportunitySummaries": []}
-    def do_ListRevenueAttributions(self, p): return {"RevenueAttributionSummaries": self.revenue}
 
     def do_CreateOpportunity(self, p):
         self.deal = {k: v for k, v in p.items() if k not in ("ClientToken", "Origin")}
@@ -92,21 +91,10 @@ class Aws(World):
         self.deal["LifeCycle"] = p["LifeCycle"]
         return {}
 
-    def do_CreateRevenueAttribution(self, p):
-        assert "ProductIdentifier" not in p  # the point of T2
-        self.revenue = [{"Id": RA, "Name": p["Name"], "TenancyModel": "SINGLE_TENANT", "LatestRevision": "1"}]
-        return {"Id": f"arn:aws:partnercentral:us-east-1:999988887777:catalog/Sandbox/revenue-attribution/{RA}",
-                "Revision": "1"}
-
-    def do_StartRevenueAttributionAllocationsTask(self, p):
-        assert p["RevenueAttributionIdentifier"] == RA and self.stage == "Launched"  # AWS refuses other stages
-        self.shares = p["RevenueShareAllocations"]
-        return {"TaskId": "t", "Status": "IN_PROGRESS"}
-
-    def do_GetRevenueAttributionAllocationsTask(self, p): return self.task
-
-    def do_ListRevenueAttributionAllocations(self, p):
-        return {"RevenueAttributionAllocationSummaries": [{**s, "Status": "ACTIVE"} for s in self.shares]}
+    def __getattr__(self, name):  # revenue calls go to the shared fake
+        if name.startswith("do_") and "Revenue" in name:
+            return getattr(self.revenue, name[3:])
+        raise AttributeError(name)
 
 
 @pytest.fixture
@@ -149,7 +137,7 @@ def test_approved_run_passes_both(aws):
     text = aws.summary.read_text()
     assert "T1 passed" in text and "T2 passed" in text
     assert aws.stage == "Launched" and decisions(aws) == ["approve"]
-    share = aws.shares[0]
+    (share,) = aws.revenue.shares
     assert share["RevenueSharePercent"] == "100" and share["EffectiveFrom"].endswith("-01")
 
 
@@ -219,20 +207,20 @@ def test_update_gives_up_on_a_lasting_conflict(aws):
 def test_t2_makes_a_revenue_id_even_when_t1_fails(aws):
     aws.change = {"opportunityId": OPP}
     sandbox.main(["test", "--approve", "true"])
-    assert "this one is Committed" in aws.summary.read_text() and aws.revenue and not aws.shares
+    assert "this one is Committed" in aws.summary.read_text() and aws.revenue.ids and not aws.revenue.shares
 
 
 def test_failed_share_is_reported(aws):
-    aws.task = {"Status": "COMPLETE", "ErrorDetailList": [{"ErrorCode": "INVALID_VALUE", "ErrorMessage": "bad account"}]}
+    aws.revenue.on_task = lambda task: {**task, "ErrorDetailList": [{"ErrorCode": "INVALID_VALUE", "ErrorMessage": "bad account"}]}
     assert sandbox.main(["test", "--approve", "true"]) == 1
     text = aws.summary.read_text()
     assert "INVALID_VALUE: bad account" in text and "T2 passed" not in text
 
 
 def test_missing_link_fails_t2(aws):
-    aws.do_ListRevenueAttributionAllocations = lambda p: {"RevenueAttributionAllocationSummaries": []}
+    aws.revenue.on_task = lambda task: aws.revenue.shares.clear() or task
     assert sandbox.main(["test", "--approve", "true"]) == 1
-    assert "no active link" in aws.summary.read_text()
+    assert "doesn't read back" in aws.summary.read_text()
 
 
 def test_real_account_ids_are_hidden(aws, capsys):
