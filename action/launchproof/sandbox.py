@@ -21,9 +21,11 @@ from decimal import Decimal
 from typing import Any, Callable, Optional
 
 from .agent import CATALOG, Agent, AgentError
-from .config import ConfigError
+from .config import ConfigError, Deal
 from .launch import _flatten, _show, _stage, ask_for_launch, check_proposal, launch_message, other_changes
+from .lookup import look_up
 from .revenue import Stop, open_month, record_share, set_up
+from .rules import ExpectedTag
 
 TITLE = "LaunchProof sandbox test"
 CUSTOMER_ACCOUNT = "111122223333"  # the example account ID from AWS's documentation
@@ -84,11 +86,19 @@ class Sandbox:
 
     # --- check ---
 
-    def check(self) -> None:
+    def check(self, opportunity_id: str = "") -> None:
         self.report.head("Access check (nothing is changed)")
         self.attempt("Read sandbox deals", lambda: self.selling.list_opportunities(Catalog=CATALOG, MaxResults=1))
         self.attempt("Read sandbox revenue IDs",
                      lambda: self.revenue.list_revenue_attributions(Catalog=CATALOG, MaxResults=1))
+        if opportunity_id:
+            deal = Deal("", opportunity_id, "", CUSTOMER_ACCOUNT, "", "", ExpectedTag("aws-apn-id", "unused"))
+            found = self.attempt(f"Look up deal {opportunity_id} as the pull request check does",
+                                 lambda: look_up(deal, self.selling))
+            if found:
+                self.report.detail(f"Account ID: {found.problem or 'matches'}")
+                self.report.detail("Expected AWS spend: "
+                                   + (f"{found.monthly:,.2f} {found.currency} a month" if found.monthly else "not available"))
         reply = self.attempt("Talk to the Partner Central agent", lambda: self.agent.ask(
             "This is a connection test. How many open opportunities do I have? Do not change anything."))
         if reply:
@@ -358,7 +368,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                           Agent(session.get_credentials().get_frozen_credentials()), report,
                           datetime.now(timezone.utc).date())
         if args.command == "check":
-            sandbox.check()
+            sandbox.check(args.opportunity)
         else:
             sandbox.test(args.opportunity, person if args.approve == "true" else None)
     except Exception as error:

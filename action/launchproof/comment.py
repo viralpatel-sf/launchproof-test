@@ -7,6 +7,7 @@ from typing import Optional
 
 from .config import Deal
 from .costs import Spend
+from .lookup import Lookup
 from .rules import BLOCKING, Finding, Report, Status
 
 # Together these keep the worst case under GitHub's 65,536 character limit.
@@ -25,28 +26,36 @@ def result_marker(result: str) -> str:
 
 def code(text: object, limit: int = MAX_TEXT) -> str:
     """Safe inside a Markdown table: no HTML, mentions, links or column breaks."""
+    return f"<code>{escape(text, limit)}</code>"
+
+
+def escape(text: object, limit: int = MAX_TEXT) -> str:
     clean = " ".join(str(text).split())
     if len(clean) > limit:
         clean = clean[:limit] + "…"
-    escaped = "".join(f"&#{ord(c)};" if c in "|`*_[]\\~@#:<>&\"'" else c for c in clean)
-    return f"<code>{escaped}</code>"
+    return "".join(f"&#{ord(c)};" if c in "|`*_[]\\~@#:<>&\"'" else c for c in clean)
 
 
 def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 0,
-           notes: tuple[str, ...] = ()) -> str:
+           notes: tuple[str, ...] = (), found: Optional[Lookup] = None, explanation: Optional[str] = None) -> str:
+    if found and not found.available:
+        notes += ("Deal details are unavailable because Partner Central could not be read. "
+                  "The tag check above does not depend on it.",)
+    elif found and found.problem:
+        notes += (found.problem,)
     blocking = report.with_status(*BLOCKING)
     lines = [marker(deal.workspace), result_marker(report.result)]
     if blocking:
         lost = any(f.lost for f in blocking)
         lines.append("## ❌ Merge blocked: this change "
                      + ("drops AWS credit on a deal" if lost else "is missing the AWS credit tag"))
-    elif report.result == "warn":
+    elif report.result == "warn" or (found and found.problem):
         lines.append("## ⚠️ AWS credit tag: passed with warnings")
     else:
         lines.append("## ✅ AWS credit tag is in place")
     lines += ["", f"**Deal:** {code(deal.name)} ({code(deal.opportunity_id)}) · **Workspace:** {code(deal.workspace)}"]
     if blocking:
-        lines += [f"**Estimated AWS spend at risk:** {_spend(spend)}"]
+        lines += [f"**Estimated AWS spend at risk:** {_spend(spend, found)}"]
     lines += [f"**Expected tag:** {code(report.expected.key)} = {code(report.expected.value)}"]
 
     if blocking:
@@ -54,6 +63,8 @@ def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 
         lines += [f"| {code(f.address)} | {_problem(f)} |" for f in blocking[:MAX_ROWS]]
         if len(blocking) > MAX_ROWS:
             lines += ["", f"…and {len(blocking) - MAX_ROWS} more. The job log has the full list."]
+        if explanation:
+            lines += ["", f"**Explanation, written by AI:** {escape(explanation, 1000)}"]
         lines += _how_to_fix(report, suggested)
 
     unknown = report.with_status(Status.UNKNOWN)
@@ -66,8 +77,9 @@ def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 
 
     counts = ", ".join(f"{len(report.with_status(s))} {s.value}" for s in
                        (Status.COVERED, Status.MISSING, Status.CONFLICT, Status.UNKNOWN, Status.SKIPPED))
-    lines += ["", f"<sub>{counts}. Deal details come from the config file and were not checked "
-                  "against Partner Central.</sub>"]
+    source = ("The customer account ID was checked against Partner Central (Sandbox)." if found and found.available
+              else "Deal details come from the config file and were not checked against Partner Central.")
+    lines += ["", f"<sub>{counts}. Fixed rules decide the result. {source}</sub>"]
     return "\n".join(lines) + "\n"
 
 
@@ -88,8 +100,11 @@ def _problem(finding: Finding) -> str:
     return text
 
 
-def _spend(spend: Optional[Spend]) -> str:
+def _spend(spend: Optional[Spend], found: Optional[Lookup]) -> str:
     if spend is None or not spend.priced:
+        if found and found.monthly:
+            return (f"up to {found.monthly:,.2f} {found.currency} a month "
+                    "(the estimate for the whole deal in Partner Central)")
         return "not available"
     text = f"{spend.total:,.2f} {html.escape(spend.currency)} a month"
     if spend.unpriced:

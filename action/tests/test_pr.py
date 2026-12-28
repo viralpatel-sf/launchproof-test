@@ -103,7 +103,7 @@ def run(repo, api, tmp_path, base, head, plan, *extra, workspace="default"):
     return subprocess.run(
         [sys.executable, "-P", "-m", "launchproof.pr", "--plan", str(plan), "--workspace", workspace, *extra],
         cwd=repo.path, capture_output=True, text=True,
-        env={**os.environ, "PYTHONPATH": str(ROOT), "GITHUB_EVENT_PATH": str(event), "GITHUB_TOKEN": "test-token",
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]), "GITHUB_EVENT_PATH": str(event), "GITHUB_TOKEN": "test-token",
              "GITHUB_API_URL": f"http://127.0.0.1:{api.server_port}", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")})
 
 

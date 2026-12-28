@@ -379,3 +379,20 @@ def test_approval_covers_the_stage_and_nothing_else(aws, extra, approved):
     aws.wrapped, aws.change = True, extra
     assert sandbox.main(["test", "--approve", "true"]) == (0 if approved else 1)
     assert decisions(aws) == (["approve"] if approved else [])
+
+
+def test_check_can_look_up_one_deal(capsys):
+    aws = Aws()
+    aws.deal = {"Id": OPP, "Customer": {"Account": {"AwsAccountId": "111122223333"}}, "Project": {
+        "ExpectedCustomerSpend": [{"Amount": "1000.00", "CurrencyCode": "USD", "Frequency": "Monthly", "TargetCompany": "AWS"}]}}
+    aws.do_GetOpportunity = lambda p: aws.deal
+    aws.deny["ListOpportunities"] = "no"  # one failure must not stop the rest
+
+    class Quiet:
+        def ask(self, text): raise sandbox.AgentError("off")
+
+    sandbox.Sandbox(aws.client("partnercentral-selling"), aws.client("partnercentral-revenue-measurement"),
+                    Quiet(), sandbox.Report(), date(2026, 12, 28)).check(OPP)
+    out = capsys.readouterr().out
+    assert "Account ID: matches" in out and "1,000.00 USD a month" in out
+    assert not [c for c in aws.calls if not c.startswith(("Get", "List"))]

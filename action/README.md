@@ -1,6 +1,6 @@
 # LaunchProof
 
-Blocks a pull request when its Terraform change would lose the AWS attribution tag for a deal. The result comes from fixed rules only: no AWS calls, no AI, and no dependencies beyond Python 3.11+. After the deploy, it asks a person to approve the Partner Central update.
+Blocks a pull request when its Terraform change would lose the AWS attribution tag for a deal. Fixed rules alone decide the result, using only Python 3.11+. Two optional extras add deal details from Partner Central and an AI explanation to the comment; neither can change the result. After the deploy, it asks a person to approve the Partner Central update.
 
 ## Set up the pull request check
 
@@ -14,7 +14,22 @@ The check always uses the config file from the base branch, so a pull request ca
 
 When a pull request deletes the tag line, LaunchProof leaves a GitHub suggestion that puts it back. In other cases, the comment has a snippet to copy. A different existing value is never changed.
 
-For spend at risk, pass an Infracost breakdown JSON file as the action's `costs` input. Without it, the comment says "not available".
+### Add deal details and an AI explanation (optional)
+
+With a read-only role in the partner account, the comment also:
+
+- warns when the customer's AWS account ID is missing from Partner Central or differs from the config file
+- shows the deal's expected monthly AWS spend as the most that could be at risk. This is Partner Central's figure for the whole deal, not a price for the affected resources
+- explains a failure in plain words, if you also choose a Claude model on Amazon Bedrock
+
+1. In the partner account, create a policy from `aws/pr-check-policy.json`. It allows reading Sandbox deals and calling Claude Opus 5.6, nothing else. Remove the `ExplainFailures` part if you don't want the explanation.
+2. Create a role with that policy and the trust policy in `aws/pr-check-trust-policy.json`, after replacing `PARTNER_ACCOUNT_ID` and the repository. Pull requests can use this role, so never give it write access.
+3. Add the repository variable `LAUNCHPROOF_READ_ROLE_ARN`.
+4. For the explanation, enable the model in Amazon Bedrock and add the variable `LAUNCHPROOF_EXPLAIN_MODEL` with the value `us.anthropic.claude-opus-5-6`. This model keeps requests for 30 days. LaunchProof sends it the deal name, tag key, and the names, types and statuses of the affected resources, never the plan.
+
+If Partner Central or the model can't be reached, the check still runs and gives the same result. The comment says when deal details are unavailable.
+
+To price the affected resources instead, pass an Infracost breakdown JSON file as the action's `costs` input. With neither source, the comment says "not available".
 
 ## Set up the launch job
 
@@ -102,7 +117,7 @@ Plan files can contain secrets. Do not upload them or commit real ones.
 ## Tests
 
 ```bash
-python3 -m pip install pytest boto3
+python3 -m pip install pytest boto3 'anthropic[bedrock]'
 python3 -m pytest
 ```
 
