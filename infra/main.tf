@@ -10,7 +10,7 @@ terraform {
   # The workflows pass the bucket name.
   backend "s3" {
     key    = "launchproof-test/terraform.tfstate"
-    region = "us-east-1"
+    region = "ap-south-1" # where the state bucket is; the queue goes to us-east-1
   }
 }
 
