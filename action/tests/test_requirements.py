@@ -11,6 +11,7 @@ from launchproof.agent import Agent, AgentError
 from launchproof.fixes import suggestions
 from launchproof.rules import ExpectedTag, Finding, Status
 from test_launch import CREDS, NOW, OPP, VALUE, job, world  # noqa: F401 (fixtures)
+from test_pr import api, removed, run as pr_run  # noqa: F401 (fixtures)
 from test_followup import MARK, failed_check, hub, watch  # noqa: F401 (fixtures)
 
 ROOT = Path(__file__).parent.parent
@@ -212,7 +213,57 @@ def test_renamed_resource_is_left_to_a_person():
     assert suggestions(text, TAG, [missing()]) == []
 
 
+def test_no_partial_fix():
+    assert suggestions(diff(*NEW), TAG, [missing(), missing("aws_sqs_queue.old")]) == []
+
+
+BLOCK = ["      owner        = \"data-team\"", f'      "aws-apn-id" = "{VALUE}"', '      project      = "x"']
+
+
+def realigned(*added, removed=BLOCK):
+    return "\n".join(["diff --git a/main.tf b/main.tf", "--- a/main.tf", "+++ b/main.tf", "@@ -1,5 +1,4 @@", "     tags = {",
+                      *(f"-{t}" for t in removed), *(f"+{t}" for t in added), "     }", ""])
+
+
+def test_deleted_tag_is_restored_after_terraform_fmt_realigns_its_neighbours():
+    text = realigned('      owner   = "data-team"', '      project = "x"') + diff(*NEW, path="new.tf")
+    (s,) = suggestions(text, TAG, [missing(), missing("aws_sqs_queue.old")])
+    assert (s.path, s.start, s.line, s.restores) == ("main.tf", 2, 3, True) and s.content.split("\n") == BLOCK
+
+
+def test_one_realigned_neighbour_is_a_single_line_suggestion():
+    (s,) = suggestions(realigned('      owner = "data-team"', removed=BLOCK[:2]), TAG)
+    assert (s.start, s.line) == (None, 2)
+
+
+@pytest.mark.parametrize("added", [['      owner   = "someone-else"', '      project = "x"'], ['      owner = "data-team"'],
+                                   ['      project = "x"', '      owner   = "data-team"']])
+def test_neighbours_that_really_changed_are_left_to_a_person(added):
+    assert suggestions(realigned(*added), TAG) == []
+
+
+def test_multi_line_suggestions_name_both_ends(monkeypatch):
+    from launchproof.fixes import Suggestion
+    from launchproof.github import GitHub
+    sent, hub = [], object.__new__(GitHub)
+    hub._pages = lambda *a: iter(())
+    hub._call = lambda method, path, payload=None: sent.append(payload)
+    hub.suggest(7, "c", [Suggestion("a.tf", 3, "x", start=2), Suggestion("a.tf", 9, "y", restores=False)])
+    assert (sent[0]["start_line"], sent[0]["line"], sent[0]["start_side"]) == (2, 3, "RIGHT") and "puts back" in sent[0]["body"]
+    assert "start_line" not in sent[1] and "new resource" in sent[1]["body"]
+
+
 # --- Demo script, N9 ---
+
+@pytest.mark.parametrize("deleted, words", [(True, "drops AWS credit on a live deal."), (False, "is missing the AWS credit tag.")])
+def test_heading_says_whether_the_change_deletes_the_tag(removed, api, tmp_path, deleted, words):  # noqa: F811
+    repo, base, head = removed
+    if not deleted:
+        repo.git("checkout", "-q", base)
+        head = repo.commit({"other.tf": "# x\n"})
+    assert pr_run(repo, api, tmp_path, base, head, "missing").returncode == 1
+    assert f"Merge blocked. This change {words}" in api.issue[0]["body"]
+
 
 def test_red_check_uses_the_demo_wording():
     assert '"## ❌ Merge blocked. This change "' in (ROOT / "launchproof" / "comment.py").read_text()

@@ -40,7 +40,9 @@ def escape(text: object, limit: int = MAX_TEXT) -> str:
 
 def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 0,
            notes: tuple[str, ...] = (), found: Optional[Lookup] = None, explanation: Optional[str] = None,
-           override: Optional[Override] = None, override_code: str = "", run_id: str = "") -> str:
+           override: Optional[Override] = None, override_code: str = "", run_id: str = "",
+           dropped: bool = False) -> str:
+    """`dropped`: the pull request deletes the tag from the code, whether or not it is live yet."""
     if found and not found.available:
         notes += ("Deal details are unavailable because Partner Central could not be read. "
                   "The tag check above does not depend on it.",)
@@ -53,7 +55,7 @@ def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 
     if override:
         lines.append("## ⚠️ Allowed by an override: the AWS credit tag is still missing or wrong")
     elif blocking:
-        lost = any(f.lost for f in blocking)
+        lost = dropped or any(f.lost for f in blocking)
         lines.append("## ❌ Merge blocked. This change "
                      + ("drops AWS credit on a live deal." if lost else "is missing the AWS credit tag."))
     elif report.result == "warn" or (found and found.problem):
