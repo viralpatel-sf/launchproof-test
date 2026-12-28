@@ -37,10 +37,10 @@ def one(opportunity, *places):
     (opp(account=None), [], Group.ACCOUNT, ("waiting", "waiting", "waiting")),
     (opp(account="999999999999"), [place()], Group.ACCOUNT, ("done", "done", "waiting")),
     (opp(account=None), [place(failing=[9])], Group.RISK, ("broken", "done", "waiting")),
-    (opp(), [place(results=None)], Group.UNCHECKED, ("done", "waiting", "waiting")),
-    (opp(), [], Group.UNCHECKED, ("waiting", "waiting", "waiting")),
-    (opp(), [place(age=8)], Group.UNCHECKED, ("done", "done", "waiting")),
-    (opp(), [place(), place(repo="o/two", results=None)], Group.UNCHECKED, ("done", "waiting", "waiting")),
+    (opp(), [place(results=None)], Group.RISK, ("done", "waiting", "waiting")),
+    (opp(), [], Group.RISK, ("waiting", "waiting", "waiting")),
+    (opp(), [place(age=8)], Group.RISK, ("done", "done", "waiting")),
+    (opp(), [place(), place(repo="o/two", results=None)], Group.RISK, ("done", "waiting", "waiting")),
     (opp(), [place(), place(repo="o/two", failing=[3])], Group.RISK, ("broken", "done", "waiting")),
 ])
 def test_status_rules(opportunity, places, group, path):
@@ -58,7 +58,7 @@ def test_every_reason_is_shown_when_a_deal_has_several():
 def test_outage_or_unknown_deal_is_never_covered():
     for opportunities in (None, []):
         (row,) = build(opportunities, [place()], NOW)
-        assert row.group is Group.UNCHECKED and row.notes
+        assert row.group is Group.RISK and row.notes
 
 
 def test_links_go_to_the_failing_and_the_deployed_pull_request():
@@ -71,7 +71,7 @@ def test_links_go_to_the_failing_and_the_deployed_pull_request():
 @pytest.mark.parametrize("groups, text", [
     ([], "no open deals"), ([Group.COVERED], "Your deal is covered"), ([Group.COVERED] * 2, "Every deal is covered"),
     ([Group.RISK, Group.COVERED], "1 of 2 deals is at risk"), ([Group.RISK] * 2, "2 of 2 deals are at risk"),
-    ([Group.ACCOUNT, Group.COVERED], "1 deal needs an AWS"), ([Group.UNCHECKED] * 2, "2 deals are not confirmed")])
+    ([Group.ACCOUNT, Group.COVERED], "1 deal needs an AWS")])
 def test_headline(groups, text):
     rows = [one(opp()) for _ in groups]
     for row, group in zip(rows, groups):
@@ -138,7 +138,7 @@ def failed(kind="Bot", result="fail"):
 
 def test_deal_becomes_covered_after_a_deploy(job, deals):  # noqa: F811
     deals.deals = [opp()]
-    assert "1 deal is not confirmed yet" in view(job)[1]
+    assert "1 of 1 deal" in view(job)[1]
     deals.get_opportunity = lambda **p: {**opp(), "LastModifiedDate": NOW}
     assert job.request() == 0
     code, page = view(job)
@@ -185,3 +185,12 @@ def test_partner_central_outage_fails_and_says_so(job, deals):  # noqa: F811
 def test_real_comments_carry_the_result_marker():
     assert comment.render_error("default", "x").startswith(failed(result="error")[0]["body"][:-4])
     assert comment.render_no_changes("default").startswith(failed(result="none")[0]["body"][:-4])
+
+
+def test_only_the_three_statuses_in_the_requirements():
+    assert [g.value for g in Group] == ["At risk", "Missing an account ID", "Covered"]
+
+
+def test_outage_does_not_claim_a_loss():
+    rows = build(None, [place()], NOW)
+    assert headline(rows, "down") == "Deal details are unavailable right now"

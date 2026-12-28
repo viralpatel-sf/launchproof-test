@@ -52,6 +52,23 @@ class Agent:
         # Not retried after a server error: the first attempt may have gone through.
         return self._send([{"type": "text", "text": text}], session_id, retry_internal=False)
 
+    def override(self, record: dict[str, Any], message: str) -> Reply:
+        """Sends the deal owner's correction. The decision must be on record, because the agent could act on it."""
+        if record.get("status") != "corrected" or not record.get("decided_by"):
+            raise AgentError("refusing to send a correction without a recorded decision")
+        return self._decide(record, "override", message)
+
+    def session(self, session_id: str) -> dict[str, Any]:
+        """The whole conversation, for the audit trail. Read only."""
+        self._start()
+        result = self._rpc("tools/call", {"name": "getSession", "arguments": {
+            "sessionId": session_id, "catalog": CATALOG}}, True)
+        blocks = result.get("content") or [{}]
+        found = json.loads(blocks[0].get("text") or "")
+        if result.get("isError") or not isinstance(found, dict):
+            raise AgentError("the agent did not return the session")
+        return found
+
     def reject(self, record: dict[str, Any], message: str) -> Reply:
         return self._decide(record, "reject", message)
 
@@ -62,12 +79,15 @@ class Agent:
         # Not retried after a server error: the first attempt may have gone through.
         return self._send([block], record["session_id"], retry_internal=False)
 
-    def _send(self, content: list[dict], session_id: Optional[str], retry_internal: bool) -> Reply:
+    def _start(self) -> None:
         if not self._ready:
             self._rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
                                      "clientInfo": {"name": "launchproof", "version": "1"}}, True)
             self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
             self._ready = True
+
+    def _send(self, content: list[dict], session_id: Optional[str], retry_internal: bool) -> Reply:
+        self._start()
         arguments: dict[str, Any] = {"content": content, "catalog": CATALOG}
         if session_id:
             arguments["sessionId"] = session_id

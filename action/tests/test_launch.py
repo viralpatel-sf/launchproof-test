@@ -85,7 +85,7 @@ class World(ThreadingHTTPServer):
         self.sent, self.comments, self.pulls = [], [], [{"number": 7, "merged_at": "x"}]
         self.errors, self.sse, self.uses, self.wrapped = [], False, 0, False
         self.change = {"opportunityId": OPP, "stage": "Launched"}
-        self.on_ask = self.on_approve = None
+        self.on_ask = self.on_approve = self.on_override = None
         self.url = f"http://127.0.0.1:{self.server_port}"
 
     def get_opportunity(self, **p):
@@ -110,6 +110,13 @@ class World(ThreadingHTTPServer):
                 {"type": "tool_approval_request", "toolUseId": f"tool-{self.uses}",
                  "toolName": "update_opportunity_enhanced", "parameters": self.change}]}
         assert block["toolUseId"] == f"tool-{self.uses}"
+        if block["decision"] == "override":
+            if self.on_override:
+                return self.on_override() or done
+            self.uses += 1
+            return {**done, "status": "requires_approval", "content": [
+                {"type": "tool_approval_request", "toolUseId": f"tool-{self.uses}",
+                 "toolName": "update_opportunity_enhanced", "parameters": self.change}]}
         if block["decision"] == "approve":
             if self.on_approve:
                 return self.on_approve() or done
@@ -149,6 +156,10 @@ class Handler(BaseHTTPRequestHandler):
         assert self.headers["Mcp-Session-Id"] == "mcp-1"
         if world.errors:
             return self._send(200, {"jsonrpc": "2.0", "id": body["id"], "error": world.errors.pop(0)})
+        if body["params"]["name"] == "getSession":
+            assert body["params"]["arguments"] == {"sessionId": "session-1", "catalog": "Sandbox"}
+            text = json.dumps({"sessionId": "session-1", "events": ["said"], "eventCount": 1})
+            return self._send(200, {"jsonrpc": "2.0", "id": body["id"], "result": {"content": [{"type": "text", "text": text}]}})
         result = world.message(body["params"]["arguments"])
         if world.wrapped:  # how the real service answers
             result = {**result, "role": "assistant", "content": [nested(b) for b in result["content"]]}
@@ -304,7 +315,7 @@ def test_request_shows_every_field_and_changes_nothing(job, world):
                  "list&#91;0&#93;", "list&#91;1&#93;", f"/launchproof approve {job.code}"):
         assert text in body
     sent = world.sent[0]["content"]
-    assert SHA in sent[0]["text"] and len(sent) == 1
+    assert SHA in sent[0]["text"] and [b["type"] for b in sent] == ["text", "document"]
     assert world.stage == "Committed" and job.decisions == []
 
 
@@ -389,8 +400,8 @@ def test_correction_gets_a_new_request_that_needs_its_own_approval(job, world):
     first = job.code
     world.change = {**world.change, "targetCloseDate": "2027-01-15"}
     assert job.reply(f"/launchproof correct {first} close date is 15 January") == 0
-    assert job.decisions == ["reject"] and world.stage == "Committed"
-    assert "close date is 15 January" in world.sent[-1]["content"][0]["text"]
+    assert job.decisions == ["override"] and world.stage == "Committed"
+    assert "close date is 15 January" in world.sent[-1]["content"][0]["message"] and world.sent[-1]["sessionId"] == "session-1"
     assert job.code != first and "2027-01-15" in world.comments[-1]
     job.reply(f"/launchproof approve {first}")
     assert world.stage == "Committed"

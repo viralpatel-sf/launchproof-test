@@ -1,8 +1,8 @@
 name: LaunchProof watch
 on:
-  workflow_dispatch:
+  workflow_dispatch: # EventBridge starts this when a deal changes. See aws/opportunity-events.json
   schedule:
-    - cron: "17 * * * *" # every hour
+    - cron: "17 3 * * *" # every day, for the revenue share reminder
 
 permissions:
   contents: read

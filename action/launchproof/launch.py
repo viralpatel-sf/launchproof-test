@@ -8,6 +8,8 @@ reply     on a pull request comment: approve, reject or correct the proposal,
 overview  on a schedule: write one page that lists every deal
 watch     on a schedule: report stage changes and missing revenue shares
 override  on a pull request comment: record an approver's override and repeat the check
+record    after each check: add its result to the deal's history
+history   by hand: show everything that happened to one deal, from start to finish
 
 Exit codes: 0 done, 1 stopped for a reason a person must look at, 2 could not run.
 """
@@ -25,13 +27,13 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable, Iterator, Optional
 
-from . import comment, config, evidence as ev, overview, override, watch
+from . import audit, comment, config, evidence as ev, overview, override, watch
 from .agent import CATALOG, Agent, AgentError, Reply
 from .comment import code
 from .config import Deal
 from .github import GitHub, GitHubError
 from .revenue import Stop, open_month, record_share, set_up
-from .store import Conflict, Deals, Store
+from .store import Conflict, Deals, Notes, Store
 
 SESSION_LIFE = timedelta(hours=47)  # AWS ends sessions at 48 hours
 MAX_FIELDS, MAX_VALUE, MAX_TOTAL, MAX_NOTE, MAX_CONCERNS = 40, 1000, 6000, 1000, 3000
@@ -65,7 +67,8 @@ def real_aws() -> Aws:
 def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
          now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> int:
     parser = argparse.ArgumentParser(prog="launchproof.launch")
-    parser.add_argument("command", choices=["setup", "evidence", "request", "reply", "overview", "watch", "override"])
+    parser.add_argument("command", choices=["setup", "evidence", "request", "reply", "overview", "watch", "override",
+                                            "record", "history"])
     parser.add_argument("--config", default=".launchproof.toml")
     parser.add_argument("--workspace", default="")
     parser.add_argument("--state", default="", help="output of `terraform show -json` after the apply")
@@ -90,6 +93,10 @@ def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
             return _request(args, config.parse(text, args.workspace), aws, github, now())
         if args.command == "override":
             return _override(args, text, aws, github)
+        if args.command == "record":
+            return audit.record(text, aws.s3(), args.state_bucket, github)
+        if args.command == "history":
+            return audit.show(text, args.workspace, aws.s3(), args.state_bucket, github.repository)
         if args.command == "watch":
             return watch.run(text, aws, github, args.state_bucket, now())
         if args.command == "overview":
@@ -111,6 +118,10 @@ def _setup(args: argparse.Namespace, text: str, aws: Aws) -> int:
             handle.write(changed)
     print(f"{'Created' if created else 'Found'} revenue ID {revenue_id}. "
           + ("It is now in the config file." if changed != text else "The config file already has it."))
+    if args.state_bucket:  # running setup by hand is the approval, so the log names who ran it
+        Store(aws.s3(), args.state_bucket, os.environ["GITHUB_REPOSITORY"], "setup", args.workspace).log(
+            "revenue_id_created" if created else "revenue_id_found", os.environ.get("GITHUB_ACTOR", "unknown"),
+            revenue_id=revenue_id)
     return 0
 
 
@@ -141,6 +152,9 @@ def _request(args: argparse.Namespace, deal: Deal, aws: Aws, github: GitHub, now
         if found := ev.problems(evidence):
             raise Stop("The change was deployed, but the live tags are not right: " + "; ".join(found[:20]) + ".")
         opportunity = flow.opportunity()
+        notes = Notes(aws.s3(), args.state_bucket, github.repository, deal.workspace)
+        if not notes.get("stage"):  # so that the first change after this deploy is reported (F19)
+            notes.put("stage", {"opportunity_id": deal.opportunity_id, "stage": _stage(opportunity)})
         if _stage(opportunity) == "Launched":
             print("The opportunity is already Launched, so there is nothing to ask for.")
             return 0
@@ -193,7 +207,7 @@ def _reply(args: argparse.Namespace, text: str, aws: Aws, github: GitHub, now: d
                              "Use the code from the newest one.")
         return 0
     if person.lower() != deal.deal_owner.lower():
-        store.log("ignored_reply", person, code=wanted)
+        store.log("ignored_reply", person, workspace=deal.workspace, code=wanted)
         return 0
     if record["status"] != "pending":
         github.comment(pull, f"Request {code(wanted)} was already answered, so nothing was changed.")
@@ -206,7 +220,7 @@ def _reply(args: argparse.Namespace, text: str, aws: Aws, github: GitHub, now: d
         github.comment(pull, f"Request {code(wanted)} was answered at the same time by another reply.")
         return 0
     except (Stop, AgentError) as error:
-        store.log("decision_failed", person, code=wanted, decision=decision, reason=str(error))
+        store.log("decision_failed", person, workspace=deal.workspace, code=wanted, decision=decision, reason=str(error))
         flow.say(f"## ⚠️ Check this deal by hand\n\n{code(error, MAX_VALUE)}\n\n{flow.stage_now()} "
                  f"Request {code(wanted)} can't be used again. Rerun the deploy workflow to make a new one.")
         return 1
@@ -311,7 +325,7 @@ class Flow:
     def __init__(self, args: argparse.Namespace, deal: Deal, aws: Aws, github: GitHub, pull: int, now: datetime) -> None:
         self.deal, self.aws, self.github, self.pull, self.now = deal, aws, github, pull, now
         self.upload_bucket = args.upload_bucket
-        self.store = Store(aws.s3(), args.state_bucket, github.repository, pull)
+        self.store = Store(aws.s3(), args.state_bucket, github.repository, pull, deal.workspace)
         self._agent: Optional[Agent] = None
 
     @property
@@ -342,7 +356,13 @@ class Flow:
         text = launch_message(self.deal.opportunity_id, ev.as_text(evidence))
         if correction:
             text = f"{text}\nThe deal owner asked for this correction to the last proposal: {correction}\n"
-        reply, concerns = ask_for_launch(self.agent, text, self._upload(evidence))
+        document = self._evidence_file(evidence)
+        try:
+            reply, concerns = ask_for_launch(self.agent, text, document)
+        except AgentError as error:
+            # Asking changes nothing, so it is safe to ask again. The same evidence is in the text.
+            print(f"launchproof: the agent could not use the evidence file, so it gets the text only: {error}", file=sys.stderr)
+            reply, concerns = ask_for_launch(self.agent, text)
         self.publish(reply, evidence, opportunity, concerns)
 
     def publish(self, reply: Reply, evidence: dict[str, Any], opportunity: dict[str, Any], concerns: str = "") -> None:
@@ -387,18 +407,44 @@ class Flow:
 
         if decision == "approve":
             return self._approve(record)
+        if decision == "correct":
+            if expired:
+                self.propose(record["evidence"], opportunity, note)
+            else:
+                self._correct(record, opportunity, note)
+            return 0
         if not expired:
             self.agent.reject(record, note or "The deal owner rejected this change.")
-        if decision == "reject":
-            self.say(f"Rejected by {code(person)}. The opportunity was not changed.")
-            return 0
-        # Not sent as "override": AWS does not say whether the agent would then
-        # ask again, and the owner must see the final fields before they apply.
-        self.propose(record["evidence"], opportunity, note)
+            self._keep_session(record["session_id"])
+        self.say(f"Rejected by {code(person)}. The opportunity was not changed.")
         return 0
+
+    def _correct(self, record: dict[str, Any], opportunity: dict[str, Any], note: str) -> None:
+        """Sends the correction as "override". The owner must still see the corrected fields before they apply (F15)."""
+        reply = self.agent.override(record, (
+            f"{note}\n\nThis corrects your proposal. It is not an approval. Create a new formal approval request with the "
+            "corrected change, still moving the opportunity to Launched, and change nothing until it is approved."))
+        concerns = ""
+        if not reply.approvals:
+            reply, concerns = ask_again(self.agent, reply), reply.text
+        now = self.opportunity()
+        if _version(now) != _version(opportunity):
+            self.store.log("changed_without_approval", "Partner Central agent", code=record["code"])
+            raise Stop("The opportunity changed after the correction, before anyone approved the new fields. "
+                       "Check it in Partner Central.")
+        self.publish(reply, record["evidence"], now, concerns)
+        self._keep_session(record["session_id"])
+
+    def _keep_session(self, session_id: str) -> None:
+        """Adds the agent's conversation to the audit trail (N6). Never stops the flow."""
+        try:
+            self.store.save_session(session_id, self.agent.session(session_id))
+        except Exception as error:
+            print(f"launchproof: the agent session was not saved: {type(error).__name__}: {error}", file=sys.stderr)
 
     def _approve(self, record: dict[str, Any]) -> int:
         reply = self.agent.approve(record)
+        self._keep_session(record["session_id"])
         opportunity = self.opportunity()
         stage = _stage(opportunity)
         if stage == "Launched":  # believe Partner Central, not the agent's words
@@ -414,16 +460,29 @@ class Flow:
         raise Stop("The agent accepted the approval, but the opportunity is not Launched. "
                    "It said: " + (reply.text[:600] or "nothing"))
 
-    def _upload(self, evidence: dict[str, Any]) -> Optional[dict[str, str]]:
-        if not self.upload_bucket:
-            return None  # the evidence is in the message text either way
+    def _evidence_file(self, evidence: dict[str, Any]) -> Optional[dict[str, str]]:
+        """Keeps the evidence as a file, and links it for the agent. The message text also holds it."""
         name = f"launchproof-{evidence['commit'][:12]}-{self.now:%Y%m%d%H%M%S}.txt"
+        link = self.store.save_evidence(name, ev.as_text(evidence))
+        if not self.upload_bucket:
+            return {"filename": name, "s3Uri": link} if "?versionId=" in link else None
         key = f"{self.aws.account_id()}/{name}"
         version = self.aws.s3().put_object(Bucket=self.upload_bucket, Key=key, ContentType="text/plain",
                                            Body=ev.as_text(evidence).encode()).get("VersionId")
         if not version:
             raise Stop("The upload bucket did not return a version ID, which the agent needs.")
         return {"filename": name, "s3Uri": f"s3://{self.upload_bucket}/{key}?versionId={version}"}
+
+    def _aws_view(self) -> list[str]:
+        """AWS's own stage for the deal, which can differ from the partner's."""
+        try:
+            found = self.aws.selling().get_aws_opportunity_summary(
+                Catalog=CATALOG, RelatedOpportunityIdentifier=self.deal.opportunity_id)
+            stage = (found.get("LifeCycle") or {}).get("Stage")
+        except Exception as error:
+            print(f"launchproof: AWS's view of the deal is unavailable: {type(error).__name__}", file=sys.stderr)
+            return []
+        return [f"AWS's own stage for this deal: {code(stage)}", ""] if stage else []
 
     def _request_body(self, record: dict, fields: list[tuple[str, Any]], opportunity: dict, concerns: str) -> str:
         current: dict[str, set[str]] = {}
@@ -439,6 +498,7 @@ class Flow:
         lines = [f"## 🚀 Approve the launch of {code(self.deal.name)}?", "",
                  f"@{self.deal.deal_owner}, the change was deployed and {verified} of {len(rows_ok)} resources "
                  "were confirmed to carry the tag. Nothing changes in Partner Central until you approve.", "",
+                 *self._aws_view(),
                  "| Field | Now | Proposed |", "|---|---|---|", *rows, "",
                  *(["**The agent raised these points first. Read them before you approve:**", "",
                     *(f"> {code(line.replace('**', ''), MAX_VALUE)}<br>" for line in concerns[:MAX_CONCERNS].splitlines()
@@ -465,10 +525,14 @@ def ask_for_launch(agent: Agent, text: str, document: Optional[dict[str, str]] =
     reply = agent.ask(text, document=document)
     if reply.approvals:
         return reply, ""
+    return ask_again(agent, reply), reply.text
+
+
+def ask_again(agent: Agent, reply: Reply) -> Reply:
     return agent.ask("Submit the update to Launched now, and change nothing else, so that your formal approval "
                      "request is created. Don't ask for approval in text. This message is not an approval: the deal "
                      "owner will read the points you raised and decide on the formal request.",
-                     reply.session_id), reply.text
+                     reply.session_id)
 
 
 def check_proposal(proposal: dict[str, Any], opportunity_id: str) -> list[tuple[str, Any]]:

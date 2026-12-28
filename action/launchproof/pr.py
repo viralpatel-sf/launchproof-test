@@ -113,7 +113,8 @@ def _check(args: argparse.Namespace, github: GitHub, number: int, head: str, bas
             print("launchproof: git diff failed, so no suggestion was made", file=sys.stderr)
         else:
             try:
-                suggested = github.suggest(number, head, fixes.suggestions(diff, deal.expected))
+                suggested = github.suggest(number, head, fixes.suggestions(
+                    diff, deal.expected, report.with_status(Status.MISSING)))
             except GitHubError as error:
                 print(f"launchproof: could not post the suggestion: {error}", file=sys.stderr)
 

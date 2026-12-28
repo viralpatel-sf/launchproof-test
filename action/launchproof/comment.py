@@ -54,8 +54,8 @@ def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 
         lines.append("## ⚠️ Allowed by an override: the AWS credit tag is still missing or wrong")
     elif blocking:
         lost = any(f.lost for f in blocking)
-        lines.append("## ❌ Merge blocked: this change "
-                     + ("drops AWS credit on a deal" if lost else "is missing the AWS credit tag"))
+        lines.append("## ❌ Merge blocked. This change "
+                     + ("drops AWS credit on a live deal." if lost else "is missing the AWS credit tag."))
     elif report.result == "warn" or (found and found.problem):
         lines.append("## ⚠️ AWS credit tag: passed with warnings")
     else:
@@ -132,7 +132,7 @@ def _how_to_fix(report: Report, suggested: int) -> list[str]:
     if missing:
         lines += ["", "### How to fix it", ""]
         if suggested:
-            lines += ["Commit the suggestion LaunchProof left on the changed line. The check then runs again.",
+            lines += ["Commit the suggestion LaunchProof left on the pull request. The check then runs again.",
                       "", "If you prefer to edit it yourself:", ""]
         key, value = _hcl(report.expected.key), _hcl(report.expected.value)
         if any(f.type != "aws_autoscaling_group" for f in missing):

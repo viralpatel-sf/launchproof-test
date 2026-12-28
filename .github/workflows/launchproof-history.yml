@@ -1,0 +1,34 @@
+name: LaunchProof history
+# Shows everything that happened to one deal, on the run's summary page.
+on:
+  workflow_dispatch:
+    inputs:
+      workspace:
+        description: Workspace name from .launchproof.toml
+        default: default
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sign in to the partner AWS account
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.LAUNCHPROOF_PARTNER_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - uses: ./action/launch
+        with:
+          command: history
+          workspace: ${{ inputs.workspace }}
+          state-bucket: ${{ vars.LAUNCHPROOF_STATE_BUCKET }}

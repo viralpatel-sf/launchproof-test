@@ -19,7 +19,6 @@ STALE = timedelta(days=7)
 class Group(Enum):
     RISK = "At risk"
     ACCOUNT = "Missing an account ID"
-    UNCHECKED = "Not confirmed yet"
     COVERED = "Covered"
 
 
@@ -29,7 +28,7 @@ class Row:
     name: str
     company: str
     stage: str
-    group: Group = Group.UNCHECKED
+    group: Group = Group.RISK
     notes: list[str] = field(default_factory=list)
     pulls: list[tuple[str, int, bool]] = field(default_factory=list)  # repository, number, failing
     # Each step is "done", "broken" or "waiting".
@@ -140,8 +139,9 @@ def _row(opportunity: dict, places: list[dict], now: datetime, known: bool = Tru
         accounts.append("The account ID in Partner Central doesn't match the config file. Correct whichever is wrong.")
 
     row.notes = risks + accounts + waiting + row.notes
+    # Without proof that the tag is live, the credit is at risk.
     row.group = (Group.RISK if risks else Group.ACCOUNT if accounts
-                 else Group.UNCHECKED if waiting or not known else Group.COVERED)
+                 else Group.RISK if waiting or not known else Group.COVERED)
     return row
 
 

@@ -12,7 +12,7 @@ Blocks a pull request when its Terraform change would lose the AWS attribution t
 
 The check always uses the config file from the base branch, so a pull request cannot change the tag it is tested against. Pull requests from forks stay blocked, because they get no AWS credentials.
 
-When a pull request deletes the tag line, LaunchProof leaves a GitHub suggestion that puts it back. In other cases, the comment has a snippet to copy. A different existing value is never changed.
+LaunchProof offers the fix as a GitHub suggestion that you can commit: it puts back a deleted tag line, or adds the tag to a resource the pull request adds. GitHub only allows suggestions on changed lines, so in other cases the comment has a snippet to copy. A different existing value is never changed.
 
 ### Add deal details and an AI explanation (optional)
 
@@ -54,7 +54,7 @@ After a deploy, LaunchProof reads the live tags back, asks the Partner Central a
 /launchproof correct CODE what should be different
 ```
 
-The code belongs to one exact proposal. If the deal changes or the agent's 47-hour window passes, LaunchProof posts a new proposal instead of acting on an old reply. A correction also produces a new proposal, which needs its own approval.
+The code belongs to one exact proposal. If the deal changes or the agent's 47-hour window passes, LaunchProof posts a new proposal instead of acting on an old reply. A correction goes to the agent as an "override" with your message. The agent then has to ask again, and the corrected proposal needs its own approval. If the opportunity changes before that approval, LaunchProof reports it and stops.
 
 1. Copy `examples/launchproof-deploy.yml` and `examples/launchproof-approve.yml` to `.github/workflows/`, and replace `YOUR-ORG` and `COMMIT-SHA`.
 2. Create a private S3 bucket in the partner account for approval records.
@@ -63,12 +63,12 @@ The code belongs to one exact proposal. If the deal changes or the agent's 47-ho
 | Variable | Value |
 |---|---|
 | `LAUNCHPROOF_DEPLOY_ROLE_ARN` | Role in the customer's account. Your deploy permissions plus `tag:GetResources` |
-| `LAUNCHPROOF_PARTNER_ROLE_ARN` | Role in the partner account. `partnercentral:GetOpportunity` and `partnercentral:UpdateOpportunity`, limited to the Sandbox catalog, plus `s3:GetObject`, `s3:PutObject` and `s3:ListBucket` on the records bucket |
+| `LAUNCHPROOF_PARTNER_ROLE_ARN` | Role in the partner account. `partnercentral:GetOpportunity` and `partnercentral:UpdateOpportunity`, limited to the Sandbox catalog, plus `s3:GetObject`, `s3:GetObjectVersion`, `s3:PutObject` and `s3:ListBucket` on the records bucket |
 | `LAUNCHPROOF_STATE_BUCKET` | Name of the records bucket |
 
 `aws/partner-account.json` is a CloudFormation template that creates the partner role and the records bucket. The role also needs `partnercentral:UseSession` to talk to the agent, which the template includes.
 
-Limit the partner role's trust policy to workflows on the main branch, so that a pull request cannot use it. AWS documents an upload bucket for production only, so by default the evidence goes in the message to the agent. Set the action's `upload-bucket` input to attach it as a file instead.
+Limit the partner role's trust policy to workflows on the main branch, so that a pull request cannot use it. The evidence is saved as a text file in the records bucket and linked in the message to the agent, which also holds the same text. If the agent refuses the file, it gets the text alone. AWS documents its own upload bucket for production only; to use one, set the action's `upload-bucket` input.
 
 Some resource types cannot be read by AWS's tagging API. The evidence lists them as "not verified".
 
@@ -97,16 +97,30 @@ You can record this month, or last month until the 7th (UTC). A new percentage r
 
 ## Watch for stage changes and missing shares
 
-Copy `examples/launchproof-watch.yml` to `.github/workflows/`, and replace `YOUR-ORG` and `COMMIT-SHA`. Every hour, it reads each deal in the config file and:
+Copy `examples/launchproof-watch.yml` to `.github/workflows/`, and replace `YOUR-ORG` and `COMMIT-SHA`. It reads each deal in the config file and:
 
 - comments on the deal's open pull requests and its last deployed one when the stage in Partner Central changes. The first run only notes the current stage
 - mentions the deal owner once if a Launched deal has no revenue share for last month. It does this from the 1st to the 7th (UTC), while the share can still be recorded
 
-It uses the partner role and the records bucket, and never changes Partner Central. In a private repository, hourly runs use about 720 GitHub Actions minutes a month; edit the `cron` line to run it less often.
+It uses the partner role and the records bucket, and never changes Partner Central.
+
+It runs once a day for the reminder. To hear about stage changes as they happen, let Amazon EventBridge start it:
+
+1. Create a fine-grained GitHub token for this repository only, with **Actions: read and write**. Set an expiry date, and replace the token before then.
+2. In the partner account, in `us-east-1`, create a CloudFormation stack from `aws/opportunity-events.json` with the repository name and that token. It matches "Opportunity Updated" events from the Sandbox catalog only. AWS keeps the token in Secrets Manager, which has a small monthly charge.
+
+## Keep a history of each deal
+
+Every approval, override and Partner Central write is logged in the records bucket with the person and time. To add the check results and read it all in one place:
+
+1. Copy `examples/launchproof-record.yml` and `examples/launchproof-history.yml` to `.github/workflows/`, and replace `YOUR-ORG` and `COMMIT-SHA`. The first expects the check's workflow to be named `LaunchProof`.
+2. Run the **LaunchProof history** workflow and choose a workspace. The run's summary page lists everything that happened to that deal, oldest first.
+
+The agent's conversations are kept in the same bucket.
 
 ## Set up the deals overview
 
-One page lists every open sandbox deal as covered, at risk or missing an account ID, with a link to its pull request. Deals that no deploy has confirmed yet are listed separately, never as covered.
+One page lists every open sandbox deal as covered, at risk or missing an account ID, with a link to its pull request. A deal is at risk until a deploy has confirmed that its tag is live.
 
 1. Copy `examples/launchproof-overview.yml` to `.github/workflows/` in each linked repository. Repositories that share the records bucket appear on the same page.
 2. Add `partnercentral:ListOpportunities` to the partner role.

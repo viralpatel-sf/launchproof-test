@@ -1,16 +1,19 @@
-"""Turns a deleted tag line into a GitHub suggestion the engineer can commit (F11).
+"""Offers the fix as a GitHub suggestion that the engineer can commit (F11).
 
-It only puts back lines this pull request deleted. Anything less clear-cut gets
-a copy-paste snippet in the comment instead.
+It puts back a tag line this pull request deleted, or adds the tag to a resource
+this pull request adds. GitHub only allows suggestions on lines in the diff, so
+anything else gets a copy-paste snippet in the comment instead.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Iterable, Iterator, Optional
 
-from .rules import ExpectedTag
+from .rules import ExpectedTag, Finding
 
+Line = tuple[str, str, int]  # marker, text, line number in the new file
+_RESOURCE = re.compile(r'resource\s+"([A-Za-z0-9_]+)"\s+"([A-Za-z0-9_-]+)"\s*\{\s*')
 _HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
@@ -21,16 +24,23 @@ class Suggestion:
     content: str  # replaces the whole of `line`
 
 
-def suggestions(diff: str, expected: ExpectedTag) -> list[Suggestion]:
+def suggestions(diff: str, expected: ExpectedTag, missing: Iterable[Finding] = ()) -> list[Suggestion]:
     """`diff` is git's unified diff from the merge base to the PR head."""
-    found: list[Suggestion] = []
+    hunks = list(_hunks(diff))
+    restored = [s for path, lines in hunks for s in _from_hunk(path, lines, expected)]
+    # A restored default tag may cover the new resources too, so don't offer both.
+    return restored or _for_new_resources(hunks, expected, missing)
+
+
+def _hunks(diff: str) -> Iterator[tuple[str, list[Line]]]:
+    found: list[tuple[str, list[Line]]] = []
     path: Optional[str] = None
-    lines: list[tuple[str, str, int]] = []  # marker, text, line number in the new file
+    lines: list[Line] = []
     number = 0
 
     def close_hunk() -> None:
         if path and path.endswith(".tf"):
-            found.extend(_from_hunk(path, lines, expected))
+            found.append((path, list(lines)))
         lines.clear()
 
     in_hunk = False
@@ -50,10 +60,55 @@ def suggestions(diff: str, expected: ExpectedTag) -> list[Suggestion]:
         elif in_hunk and raw[:1] == "-":
             lines.append(("-", raw[1:], number))
     close_hunk()
-    return found
+    yield from found
 
 
-def _from_hunk(path: str, lines: list[tuple[str, str, int]], expected: ExpectedTag) -> list[Suggestion]:
+def _for_new_resources(hunks: list[tuple[str, list[Line]]], expected: ExpectedTag,
+                       missing: Iterable[Finding]) -> list[Suggestion]:
+    # "module.a.aws_sqs_queue.q[0]" is written as resource "aws_sqs_queue" "q".
+    wanted = {tuple(re.sub(r"\[[^\]]*\]$", "", f.address).split(".")[-2:]) for f in missing
+              if f.type != "aws_autoscaling_group"}  # those need a tag block of their own
+    tag = f"{_quote(expected.key)} = {_quote(expected.value)}"
+    found: dict[tuple[str, ...], list[Suggestion]] = {}
+    for path, lines in hunks:
+        for start, (marker, text, number) in enumerate(lines):
+            header = _RESOURCE.fullmatch(text) if marker == "+" else None
+            if not header or header.groups() not in wanted:
+                continue
+            block = _added_block(lines, start)
+            if block is None:
+                continue
+            tags = [line for line in block if re.match(r"\s*tags\s*=", line[1])]
+            if not tags:
+                new = Suggestion(path, number, "\n".join([text, "  tags = {", f"    {tag}", "  }", ""]))
+            elif len(tags) == 1 and re.fullmatch(r"\s*tags\s*=\s*\{\s*", tags[0][1]):
+                indent = re.match(r"\s*", tags[0][1])[0]  # type: ignore[index]
+                new = Suggestion(path, tags[0][2], f"{tags[0][1]}\n{indent}  {tag}")
+            else:
+                continue  # tags come from an expression, so a person needs to look
+            found.setdefault(header.groups(), []).append(new)
+    # The same name in two folders is ambiguous: only one of them may be the one that failed.
+    return [places[0] for places in found.values() if len(places) == 1]
+
+
+def _added_block(lines: list[Line], start: int) -> Optional[list[Line]]:
+    """The whole resource, if this pull request adds all of it."""
+    depth = 0
+    for end in range(start, len(lines)):
+        marker, text, _ = lines[end]
+        if marker != "+":
+            return None
+        depth += text.count("{") - text.count("}")
+        if depth == 0:
+            return lines[start:end + 1]
+    return None
+
+
+def _quote(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("${", "$${").replace("%{", "%%{") + '"'
+
+
+def _from_hunk(path: str, lines: list[Line], expected: ExpectedTag) -> list[Suggestion]:
     found, i = [], 0
     while i < len(lines):
         if lines[i][0] != "-":

@@ -1,0 +1,145 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "LaunchProof: tells GitHub when a Partner Central sandbox deal changes. Create it in the partner account, in us-east-1.",
+  "Parameters": {
+    "Repository": {
+      "Type": "String",
+      "Default": "himanshuSeaflux/launchproof-test",
+      "AllowedPattern": "[A-Za-z0-9-]+/[A-Za-z0-9._-]+",
+      "Description": "GitHub owner/repository"
+    },
+    "GitHubToken": {
+      "Type": "String",
+      "NoEcho": true,
+      "MinLength": 20,
+      "Description": "Fine-grained GitHub token for this repository only, with Actions: read and write. EventBridge keeps it in Secrets Manager."
+    }
+  },
+  "Resources": {
+    "GitHubConnection": {
+      "Type": "AWS::Events::Connection",
+      "Properties": {
+        "AuthorizationType": "API_KEY",
+        "AuthParameters": {
+          "ApiKeyAuthParameters": {
+            "ApiKeyName": "Authorization",
+            "ApiKeyValue": {
+              "Fn::Sub": "Bearer ${GitHubToken}"
+            }
+          },
+          "InvocationHttpParameters": {
+            "HeaderParameters": [
+              {
+                "Key": "Accept",
+                "Value": "application/vnd.github+json",
+                "IsValueSecret": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    "StartWatch": {
+      "Type": "AWS::Events::ApiDestination",
+      "Properties": {
+        "ConnectionArn": {
+          "Fn::GetAtt": [
+            "GitHubConnection",
+            "Arn"
+          ]
+        },
+        "HttpMethod": "POST",
+        "InvocationRateLimitPerSecond": 1,
+        "InvocationEndpoint": {
+          "Fn::Sub": "https://api.github.com/repos/${Repository}/actions/workflows/launchproof-watch.yml/dispatches"
+        }
+      }
+    },
+    "InvokeRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "events.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "StartWatch",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "events:InvokeApiDestination",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "StartWatch",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "OpportunityChanged": {
+      "Type": "AWS::Events::Rule",
+      "Properties": {
+        "Description": "Sandbox deals only",
+        "State": "ENABLED",
+        "EventPattern": {
+          "source": [
+            "aws.partnercentral-selling"
+          ],
+          "detail-type": [
+            "Opportunity Updated"
+          ],
+          "detail": {
+            "catalog": [
+              "Sandbox"
+            ]
+          }
+        },
+        "Targets": [
+          {
+            "Id": "GitHub",
+            "Arn": {
+              "Fn::GetAtt": [
+                "StartWatch",
+                "Arn"
+              ]
+            },
+            "RoleArn": {
+              "Fn::GetAtt": [
+                "InvokeRole",
+                "Arn"
+              ]
+            },
+            "Input": "{\"ref\":\"main\"}",
+            "RetryPolicy": {
+              "MaximumRetryAttempts": 5,
+              "MaximumEventAgeInSeconds": 3600
+            }
+          }
+        ]
+      }
+    }
+  }
+}

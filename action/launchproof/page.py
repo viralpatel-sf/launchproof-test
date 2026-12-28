@@ -61,17 +61,14 @@ a:focus-visible{outline:3px solid var(--account);outline-offset:3px;border-radiu
 def headline(rows: list[Row], error: Optional[str]) -> str:
     risk = sum(r.group is Group.RISK for r in rows)
     account = sum(r.group is Group.ACCOUNT for r in rows)
-    waiting = sum(r.group is Group.UNCHECKED for r in rows)
-    if risk:
-        return f"{risk} of {_deals(len(rows))} {'is' if risk == 1 else 'are'} at risk of losing AWS credit"
     if error:
         return "Deal details are unavailable right now"
+    if risk:
+        return f"{risk} of {_deals(len(rows))} {'is' if risk == 1 else 'are'} at risk of losing AWS credit"
     if not rows:
         return "There are no open deals yet"
     if account:
         return f"{_deals(account)} {'needs' if account == 1 else 'need'} an AWS account ID"
-    if waiting:
-        return f"{_deals(waiting)} {'is' if waiting == 1 else 'are'} not confirmed yet"
     return "Every deal is covered" if len(rows) > 1 else "Your deal is covered"
 
 

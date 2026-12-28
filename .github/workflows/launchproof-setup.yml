@@ -32,6 +32,7 @@ jobs:
         with:
           command: setup
           workspace: ${{ inputs.workspace }}
+          state-bucket: ${{ vars.LAUNCHPROOF_STATE_BUCKET }}
 
       # A person opens the pull request, so the config change gets a normal review.
       - name: Push the change to a new branch
