@@ -188,7 +188,8 @@ def test_a_wrong_proposal_is_never_approved(aws, change):
 def test_agent_that_does_not_ask_fails_t1(aws):
     aws.on_ask = lambda: {"content": [{"type": "text", "text": "Which deal?"}], "status": "complete", "sessionId": "s"}
     assert sandbox.main(["test", "--approve", "true"]) == 1
-    assert "0 approvals" in aws.summary.read_text() and "Which deal?" in aws.summary.read_text()
+    text = aws.summary.read_text()
+    assert "T1 failed" in text and "Which deal?" in text and aws.stage == "Committed"
 
 
 def test_agent_saying_done_is_not_proof(aws):
@@ -330,3 +331,52 @@ def test_agent_with_concerns_gets_one_follow_up(aws):
     text = aws.summary.read_text()
     assert "first raised: No Marketplace offer." in text and "waiting for your approval" in text
     assert decisions(aws) == [] and aws.stage == "Committed"
+
+
+def plain(aws, on_yes):
+    """The real agent: concerns, then a plain-text question, then whatever on_yes does."""
+    def say(text, then):
+        def answer():
+            aws.on_ask = then
+            return {"content": [{"type": "text", "text": text}], "status": "complete", "sessionId": "s-9"}
+        return answer
+    aws.on_ask = say("Some concerns.", say("Do I have your approval?", on_yes))
+
+
+def test_plain_question_is_not_answered_without_approval(aws):
+    plain(aws, None)
+    assert sandbox.main(["test"]) == 1
+    assert len(aws.sent) == 2 and aws.stage == "Committed"
+    assert "asked in plain text" in aws.summary.read_text()
+
+
+def test_yes_that_changes_the_deal_at_once(aws):
+    def write():
+        aws.stage = "Launched"
+        return {"content": [{"type": "text", "text": "Done."}], "status": "complete", "sessionId": "s-9"}
+    plain(aws, write)
+    assert sandbox.main(["test", "--approve", "true"]) == 0
+    yes = aws.sent[2]
+    assert yes["sessionId"] == "s-9" and f"only the stage of opportunity {OPP} from Committed to Launched" in yes["content"][0]["text"]
+    assert "LifeCycle.Stage: Committed -> Launched" in aws.summary.read_text()
+
+
+def test_yes_that_leads_to_a_structured_request(aws):
+    aws.wrapped = True
+    plain(aws, None)
+    assert sandbox.main(["test", "--approve", "true"]) == 0
+    assert decisions(aws) == ["approve"] and "T2 passed" in aws.summary.read_text()
+
+
+def test_yes_does_not_cover_a_different_structured_request(aws):
+    aws.change = {"opportunityId": OPP, "stage": "Closed Lost"}
+    plain(aws, None)
+    assert sandbox.main(["test", "--approve", "true"]) == 1
+    assert decisions(aws) == [] and aws.stage == "Committed"
+
+
+def test_confirm_needs_a_person(aws):
+    from launchproof.agent import AgentError
+    with pytest.raises(AgentError):
+        Agent(CREDS, aws.url + "/mcp").confirm("s", "yes", "")
+    assert aws.sent == []

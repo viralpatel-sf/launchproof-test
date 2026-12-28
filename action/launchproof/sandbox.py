@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from .agent import CATALOG, Agent, AgentError
-from .launch import Stop, _show, _stage, ask_for_launch, check_proposal, launch_message
+from .launch import Stop, _flatten, _show, _stage, ask_for_launch, check_proposal, launch_message
 
 TITLE = "LaunchProof sandbox test"
 CUSTOMER_ACCOUNT = "111122223333"  # the example account ID from AWS's documentation
@@ -210,32 +210,60 @@ class Sandbox:
         if concerns:
             self.report.detail(f"The agent first raised: {concerns}")
         self.report.detail(f"The agent said: {reply.text or '(nothing)'}")
-        for proposal in reply.approvals:
-            self.report.detail("The agent proposed: " + _show(proposal))
-        if len(reply.approvals) != 1:
-            self.report.bad(f"T1: the agent asked for {len(reply.approvals)} approvals, not 1")
-            self.report.detail(f"Reply layout: {reply.layout}")
+        before = self.attempt("Read the deal before the change", lambda: self._get(opportunity_id))
+        if before is None:
             return
-        proposal = reply.approvals[0]
-        if not self.attempt("The proposal launches exactly this deal", lambda: check_proposal(proposal, opportunity_id)):
+        if not reply.approvals:
+            self.report.detail(f"No structured approval request. Reply layout: {reply.layout}")
+            if not approved_by:
+                self.report.open("T1: the agent asked in plain text, not with a structured request. " + self._how_to(opportunity_id))
+                return
+            answer = (f"Yes, approved: change only the stage of opportunity {opportunity_id} from {stage} to Launched. "
+                      "This approval covers no other change.")
+            session = reply.session_id
+            reply = self.attempt(f"Answer yes to that one change, on behalf of {approved_by}",
+                                 lambda: self.agent.confirm(session, answer, approved_by))
+            if not reply:
+                return self._result(opportunity_id, before)
+            self.report.detail(f"The agent said: {reply.text or '(nothing)'}")
+        if reply.approvals:
+            self.report.detail(f"Structured approval request. Reply layout: {reply.layout}")
+            for proposal in reply.approvals:
+                self.report.detail("The agent proposed: " + _show(proposal))
+            if len(reply.approvals) != 1:
+                self.report.bad(f"T1: the agent asked for {len(reply.approvals)} approvals, not 1")
+                return
+            proposal, session = reply.approvals[0], reply.session_id
+            if not self.attempt("The proposal launches exactly this deal", lambda: check_proposal(proposal, opportunity_id)):
+                return
+            if not approved_by:
+                self.report.open("T1: waiting for your approval. " + self._how_to(opportunity_id))
+                return
+            reply = self.attempt(f"Approve, on behalf of {approved_by}", lambda: self.agent.approve(
+                {"status": "approved", "decided_by": approved_by, "tool_use_id": proposal["toolUseId"],
+                 "session_id": session}))
+            if reply:
+                self.report.detail(f"The agent said: {reply.text or '(nothing)'}")
+                for proposal in reply.approvals:
+                    self.report.detail("The agent proposed another change, which was not approved: " + _show(proposal))
+        self._result(opportunity_id, before)
+
+    def _how_to(self, opportunity_id: str) -> str:
+        return f"To finish, run this again with deal {opportunity_id} and the approval box ticked"
+
+    def _result(self, opportunity_id: str, before: dict[str, Any]) -> None:
+        """Believes Partner Central, not the agent, about what changed."""
+        after = self.attempt("Read the deal again", lambda: self._get(opportunity_id))
+        if after is None:
             return
-        if not approved_by:
-            self.report.open(f"T1: waiting for your approval. To finish, run this again with deal {opportunity_id} "
-                             "and the approval box ticked")
-            return
-        reply = self.attempt(f"Approve, on behalf of {approved_by}", lambda: self.agent.approve(
-            {"status": "approved", "decided_by": approved_by, "tool_use_id": proposal["toolUseId"],
-             "session_id": reply.session_id}))
-        if not reply:
-            return
-        self.report.detail(f"The agent said: {reply.text or '(nothing)'}")
-        for proposal in reply.approvals:
-            self.report.detail("The agent proposed another change, which was not approved: " + _show(proposal))
-        stage = self.attempt("Read the deal again", lambda: _stage(self._get(opportunity_id)))
-        if stage == "Launched":
+        old, new = dict(_flatten(before)), dict(_flatten(after))
+        changed = [f"{name}: {_show(old.get(name))} -> {_show(new.get(name))}"
+                   for name in sorted(old.keys() | new.keys()) if old.get(name) != new.get(name)]
+        self.report.detail("Fields that changed in Partner Central:\n" + ("\n".join(changed) or "none"))
+        if _stage(after) == "Launched":
             self.report.ok("T1 passed: the deal is Launched")
         else:
-            self.report.bad(f"T1 failed: the deal's stage is {stage or 'unknown'}")
+            self.report.bad(f"T1 failed: the deal's stage is {_stage(after)}")
 
     def _link(self, opportunity_id: str) -> None:
         name = f"{TITLE} {opportunity_id}"

@@ -45,6 +45,13 @@ class Agent:
             raise AgentError("refusing to approve without a recorded approval")
         return self._decide(record, "approve", None)
 
+    def confirm(self, session_id: str, text: str, approved_by: str) -> Reply:
+        """Answers an approval question the agent asked in plain text. This may let it write at once."""
+        if not approved_by:
+            raise AgentError("refusing to confirm without a person's approval")
+        # Not retried after a server error: the first attempt may have gone through.
+        return self._send([{"type": "text", "text": text}], session_id, retry_internal=False)
+
     def reject(self, record: dict[str, Any], message: str) -> Reply:
         return self._decide(record, "reject", message)
 
