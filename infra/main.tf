@@ -19,7 +19,6 @@ provider "aws" {
   default_tags {
     tags = {
       owner        = "data-team"
-      "aws-apn-id" = "ra-cx5zklve6vjbw"
       project      = "example"
     }
   }
@@ -36,4 +35,8 @@ resource "aws_sqs_queue" "r" {
 
 resource "aws_sqs_queue" "reports" {
   name = "reports"
+}
+
+resource "aws_sqs_queue" "alerts" {
+  name = "alerts"
 }
