@@ -40,7 +40,8 @@ def record(text: str, s3: Any, bucket: str, github: GitHub) -> int:
             if body.startswith(comment.marker(name)) and (found := _RESULT.search(body.split("\n", 2)[1])):
                 results[name] = found[1]
     for name in results or names:
-        result = results.get(name, "")
+        # A check that finds no Terraform changes passes without leaving a comment.
+        result = results.get(name, "none" if conclusion == "success" else "")
         # The comment is from an earlier run if it disagrees with how this run ended.
         if (result in _GREEN) != (conclusion == "success") or not result:
             result = "could not be checked"
@@ -57,6 +58,8 @@ def show(text: str, workspace: str, s3: Any, bucket: str, repository: str) -> in
     if entries:
         lines += ["| Time (UTC) | Pull request | What happened | Person | Details |", "|---|---|---|---|---|"]
     for e in entries:
+        if e.get("result") == "none":
+            e["result"] = "no Terraform changes"
         details = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in e.items() if k not in _HIDDEN and v not in ("", None))
         lines.append(f"| {e['time'][:19].replace('T', ' ')} | {'#' + e['pull'] if e['pull'].isdigit() else 'Setup'} "
                      f"| {_LABELS.get(e['event'], code(e['event']))} | {code(e['person'])} | {code(details, 500) if details else ''} |")

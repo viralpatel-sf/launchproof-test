@@ -94,6 +94,9 @@ def history(s3: Any, bucket: str, repository: str, workspace: str, opportunity_i
         return named != opportunity_id or entry.get("revenue_id", revenue_id) != revenue_id
 
     entries = [e for e in entries if not e.get("workspace") or (e["workspace"] == workspace and not other_deal(e))]
+    # If nothing says which deal an entry is for, it can't be older than this deal's own setup.
+    start = min((e["time"] for e in entries if e["pull"] == "setup"), default="")
+    entries = [e for e in entries if e["time"] >= start or e.get("opportunity_id") or requests.get(e["pull"])]
     # Replies that were ignored name no deal, so they are shown with every deal on that pull request.
     pulls = {e["pull"] for e in entries if e.get("workspace") == workspace}
     return sorted((e for e in entries if e.get("workspace") or e["pull"] in pulls), key=lambda e: e["time"])

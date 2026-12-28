@@ -135,7 +135,8 @@ def said(result):
 
 @pytest.mark.parametrize("result, conclusion, logged", [
     ("pass", "success", "pass"), ("fail", "failure", "fail"), ("override", "success", "override"), ("error", "failure", "error"),
-    ("pass", "failure", "could not be checked"), ("fail", "success", "could not be checked"), (None, "failure", "could not be checked")])
+    ("pass", "failure", "could not be checked"), ("fail", "success", "could not be checked"), (None, "failure", "could not be checked"),
+    (None, "success", "none")])
 def test_every_check_is_recorded(job, hub, result, conclusion, logged):  # noqa: F811
     if result:
         hub.said[7].append(said(result))
@@ -148,7 +149,7 @@ def test_every_check_is_recorded(job, hub, result, conclusion, logged):  # noqa:
 def test_a_person_cannot_fake_a_result(job, hub):  # noqa: F811
     hub.said[7].append({**said("override"), "user": {"type": "User"}})
     checked(job, conclusion="success")
-    assert job.s3.log[0]["result"] == "could not be checked"
+    assert job.s3.log[0]["result"] == "none"  # the fake override is ignored
 
 
 @pytest.mark.parametrize("run", [{"event": "push"}, {"pull_requests": []}, {"conclusion": "cancelled"}])
@@ -192,6 +193,15 @@ def test_history_leaves_out_an_earlier_deal_on_the_same_workspace(job, world, ca
     assert job.run("history") == 0
     out = capsys.readouterr().out
     assert "earlier-" not in out and "Launch approval requested" in out and "engineer" in out
+
+
+def test_entries_that_name_no_deal_start_at_this_deals_setup(job, world, capsys):  # noqa: F811
+    launch.Store(job.s3, "records", "o/r", 5, "default").log("check", "before-setup", result="fail")
+    launch.Store(job.s3, "records", "o/r", "setup", "default", {"default": OPP}).log("revenue_id_created", "x", revenue_id=VALUE)
+    launch.Store(job.s3, "records", "o/r", 6, "default").log("check", "after-setup", result="none")
+    assert job.run("history") == 0
+    out = capsys.readouterr().out
+    assert "before-setup" not in out and "after-setup" in out and "no Terraform changes" in out
 
 
 def test_every_entry_for_a_deal_names_it(job, world):  # noqa: F811
