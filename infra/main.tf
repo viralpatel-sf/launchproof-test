@@ -19,13 +19,16 @@ provider "aws" {
 
   default_tags {
     tags = {
-      owner        = "data-team"
-      "aws-apn-id" = "ra-fctibmbwtdshy"
-      project      = "launchproof-test"
+      owner   = "data-team"
+      project = "launchproof-test"
     }
   }
 }
 
 resource "aws_sqs_queue" "orders" {
   name = "launchproof-test-orders"
+}
+
+resource "aws_sqs_queue" "returns" {
+  name = "launchproof-test-returns"
 }
