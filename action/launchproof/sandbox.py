@@ -121,6 +121,18 @@ class Sandbox:
         self.report.head("T2: revenue ID linked to the deal")
         self._link(opportunity_id)
 
+    # --- deal ---
+
+    def deal(self, opportunity_id: str, account: str) -> None:
+        """Makes an invented deal that is ready to launch, for the full test on a pull request."""
+        self.report.head("Invented deal for the launch test")
+        if opportunity_id:
+            deal = self.attempt(f"Reuse deal {opportunity_id}", lambda: self._reuse(opportunity_id))
+        else:
+            deal = opportunity_id = self.attempt("Create an invented deal", lambda: self._create(account))
+        if deal and self._prepare(opportunity_id):
+            self.report.ok(f"{opportunity_id} is at Committed and ready to launch")
+
     def _get(self, opportunity_id: str) -> dict[str, Any]:
         return self.selling.get_opportunity(Catalog=CATALOG, Identifier=opportunity_id)
 
@@ -130,8 +142,8 @@ class Sandbox:
             raise Stop(f"{opportunity_id} was not created by this test, so it will not be changed.")
         return found
 
-    def _create(self) -> str:
-        found = self.selling.create_opportunity(**deal_fields(self.today), Catalog=CATALOG, ClientToken=str(uuid.uuid4()))
+    def _create(self, account: str = CUSTOMER_ACCOUNT) -> str:
+        found = self.selling.create_opportunity(**deal_fields(self.today, account), Catalog=CATALOG, ClientToken=str(uuid.uuid4()))
         self.report.detail(f"Deal ID: {found['Id']}")
         return found["Id"]
 
@@ -313,14 +325,14 @@ class Sandbox:
         self.report.ok("T2 passed: the revenue ID is linked to the Launched deal")
 
 
-def deal_fields(today: date) -> dict[str, Any]:
+def deal_fields(today: date, account: str = CUSTOMER_ACCOUNT) -> dict[str, Any]:
     """An invented deal with every field AWS wants before a submission."""
     return {
         "Origin": "Partner Referral", "OpportunityType": "Net New Business", "NationalSecurity": "No",
         "PrimaryNeedsFromAws": ["Co-Sell - Deal Support"],
         "Customer": {
             "Account": {"CompanyName": "Example Test Company", "Industry": "Computers and Electronics",
-                        "WebsiteUrl": "https://example.com", "AwsAccountId": CUSTOMER_ACCOUNT,
+                        "WebsiteUrl": "https://example.com", "AwsAccountId": account,
                         "Address": {"City": "Seattle", "StateOrRegion": "Washington", "PostalCode": "98101",
                                     "CountryCode": "US", "StreetAddress": "100 Example Street"}},
             "Contacts": [{"FirstName": "Test", "LastName": "Person", "Email": "test.person@example.com",
@@ -348,13 +360,18 @@ def _explain(error: Exception) -> str:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="launchproof.sandbox")
-    parser.add_argument("command", choices=["check", "test"])
+    parser.add_argument("command", choices=["check", "test", "deal"])
     parser.add_argument("--opportunity", default="", help="reuse a deal from an earlier run")
     parser.add_argument("--approve", choices=["true", "false"], default="false",
                         help="approve the launch if the agent proposes exactly that")
+    parser.add_argument("--role", default="", help="deploy role ARN; its account becomes the new deal's customer account")
     args = parser.parse_args(argv)
     if args.opportunity and not re.fullmatch(r"O[0-9]{1,19}", args.opportunity):
         print("launchproof: the deal ID must look like O1234567", file=sys.stderr)
+        return 2
+    account = re.fullmatch(r"arn:aws:iam::([0-9]{12}):role/.+", args.role)
+    if args.command == "deal" and not account:
+        print("launchproof: LAUNCHPROOF_DEPLOY_ROLE_ARN is missing or isn't a role ARN", file=sys.stderr)
         return 2
     person = os.environ.get("GITHUB_ACTOR", "")
     if args.approve == "true" and not person:
@@ -369,6 +386,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                           datetime.now(timezone.utc).date())
         if args.command == "check":
             sandbox.check(args.opportunity)
+        elif args.command == "deal":
+            sandbox.deal(args.opportunity, account[1])
         else:
             sandbox.test(args.opportunity, person if args.approve == "true" else None)
     except Exception as error:

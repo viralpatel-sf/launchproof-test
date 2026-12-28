@@ -396,3 +396,56 @@ def test_check_can_look_up_one_deal(capsys):
     out = capsys.readouterr().out
     assert "Account ID: matches" in out and "1,000.00 USD a month" in out
     assert not [c for c in aws.calls if not c.startswith(("Get", "List"))]
+
+
+ROLE = "arn:aws:iam::444455556666:role/LaunchProofDeploy"
+
+
+def test_launch_test_deal_is_ready_but_not_launched(aws, capsys):
+    assert sandbox.main(["deal", "--role", ROLE]) == 0
+    assert aws.stage == "Committed" and aws.deal["LifeCycle"]["ReviewStatus"] == "Approved"
+    assert aws.deal["Customer"]["Account"]["AwsAccountId"] == "444455556666"
+    out = capsys.readouterr().out
+    assert OPP in out and "444455556666" not in out
+    assert not [c for c in aws.calls if "Revenue" in c]
+    before = len(aws.calls)
+    assert sandbox.main(["deal", "--role", ROLE, "--opportunity", OPP]) == 0  # a second run makes no second deal
+    assert "CreateOpportunity" not in aws.calls[before:]
+
+
+@pytest.mark.parametrize("role", ["", "444455556666", "arn:aws:iam::44:role/x"])
+def test_launch_test_deal_needs_the_deploy_account(aws, role):
+    assert sandbox.main(["deal", "--role", role]) == 2 and aws.calls == []
+
+
+def template(name):
+    return json.loads((ROOT / "aws" / f"{name}.json").read_text())
+
+
+def test_templates_give_each_role_one_way_in():
+    base = json.loads((ROOT / "aws" / "github-trust-policy.json").read_text())
+    subject = next(v for k, v in base["Statement"][0]["Condition"]["StringEquals"].items() if k.endswith(":sub"))
+    for name, role, end in (("test-account", "PlanRole", "pull_request"), ("test-account", "DeployRole", "ref:refs/heads/main"),
+                            ("partner-account", "ApprovalRole", "ref:refs/heads/main")):
+        data = template(name)
+        (rule,) = data["Resources"][role]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+        given = next(v for k, v in rule["Condition"]["StringEquals"].items() if k.endswith(":sub"))["Fn::Sub"]
+        full = given.replace("${Repository}", data["Parameters"]["Repository"]["Default"])
+        assert full == subject.replace("ref:refs/heads/main", end)
+
+
+def test_template_permissions_are_narrow():
+    def statements(name, role):
+        return template(name)["Resources"][role]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"]
+    actions = lambda s: s["Action"] if isinstance(s["Action"], list) else [s["Action"]]  # noqa: E731
+    approval = statements("partner-account", "ApprovalRole")
+    for s in approval:
+        assert "*" not in "".join(actions(s))
+        if actions(s)[0].startswith("partnercentral"):
+            assert s["Condition"]["StringEquals"] == {"partnercentral:Catalog": "Sandbox"}
+    given = {a.split(":")[1] for s in approval for a in actions(s)}
+    assert given >= {"GetOpportunity", "UpdateOpportunity", "ListOpportunities", "UseSession", "GetObject", "PutObject", "ListBucket",
+                     "CreateRevenueAttribution", "ListRevenueAttributions", "ListRevenueAttributionAllocations", "GetRevenueAttribution",
+                     "StartRevenueAttributionAllocationsTask", "GetRevenueAttributionAllocationsTask"}
+    for s in statements("test-account", "PlanRole"):
+        assert all(a.split(":")[1].startswith(("Get", "List")) for a in actions(s))

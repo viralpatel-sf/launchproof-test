@@ -6,7 +6,7 @@ on:
       step:
         description: What to run
         type: choice
-        options: [check access, run T1 and T2]
+        options: [check access, run T1 and T2, create launch test deal]
         default: check access
       approve:
         description: Approve moving the invented deal to Launched, if the agent proposes exactly that
@@ -45,11 +45,14 @@ jobs:
           STEP: ${{ inputs.step }}
           APPROVE: ${{ inputs.approve }}
           OPPORTUNITY: ${{ inputs.opportunity }}
+          DEPLOY_ROLE: ${{ vars.LAUNCHPROOF_DEPLOY_ROLE_ARN }}
         run: |
           python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/lib" boto3==1.44.5
           export PYTHONPATH="$RUNNER_TEMP/lib"
           if [ "$STEP" = "check access" ]; then
             python3 -m launchproof.sandbox check --opportunity "$OPPORTUNITY"
+          elif [ "$STEP" = "create launch test deal" ]; then
+            python3 -m launchproof.sandbox deal --opportunity "$OPPORTUNITY" --role "$DEPLOY_ROLE"
           else
             python3 -m launchproof.sandbox test --opportunity "$OPPORTUNITY" --approve "$APPROVE"
           fi

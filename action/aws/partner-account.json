@@ -1,0 +1,257 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "LaunchProof launch test: approval role and records bucket for the partner account (Sandbox catalog only)",
+  "Parameters": {
+    "Repository": {
+      "Type": "String",
+      "Default": "himanshuSeaflux@152153808/launchproof-test@1510048765",
+      "Description": "GitHub owner@ID/repository@ID. Leave as it is for the test repository."
+    }
+  },
+  "Resources": {
+    "Records": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "VersioningConfiguration": {
+          "Status": "Enabled"
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        }
+      }
+    },
+    "RecordsPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "Records"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {
+                  "Fn::GetAtt": [
+                    "Records",
+                    "Arn"
+                  ]
+                },
+                {
+                  "Fn::Join": [
+                    "",
+                    [
+                      {
+                        "Fn::GetAtt": [
+                          "Records",
+                          "Arn"
+                        ]
+                      },
+                      "/*"
+                    ]
+                  ]
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ApprovalRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "LaunchProofApproval",
+        "Description": "LaunchProof approvals and revenue shares, Sandbox catalog only",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": {
+                  "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+                }
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": {
+                    "Fn::Sub": "repo:${Repository}:ref:refs/heads/main"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "LaunchProofApproval",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "SandboxDeals",
+                  "Effect": "Allow",
+                  "Action": [
+                    "partnercentral:GetOpportunity",
+                    "partnercentral:ListOpportunities",
+                    "partnercentral:UpdateOpportunity",
+                    "partnercentral:GetAwsOpportunitySummary",
+                    "partnercentral:ListSolutions",
+                    "partnercentral:CreateRevenueAttribution",
+                    "partnercentral:ListRevenueAttributions",
+                    "partnercentral:ListRevenueAttributionAllocations"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "partnercentral:Catalog": "Sandbox"
+                    }
+                  }
+                },
+                {
+                  "Sid": "SandboxRevenueIds",
+                  "Effect": "Allow",
+                  "Action": [
+                    "partnercentral:GetRevenueAttribution",
+                    "partnercentral:StartRevenueAttributionAllocationsTask",
+                    "partnercentral:GetRevenueAttributionAllocationsTask"
+                  ],
+                  "Resource": "arn:aws:partnercentral:*:*:catalog/Sandbox/revenue-attribution/*",
+                  "Condition": {
+                    "StringEquals": {
+                      "partnercentral:Catalog": "Sandbox"
+                    }
+                  }
+                },
+                {
+                  "Sid": "SandboxAgentSessions",
+                  "Effect": "Allow",
+                  "Action": "partnercentral:UseSession",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "partnercentral:Catalog": "Sandbox"
+                    },
+                    "Bool": {
+                      "aws:IsMcpServiceAction": "true"
+                    }
+                  }
+                },
+                {
+                  "Sid": "KeepRecords",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Join": [
+                        "",
+                        [
+                          {
+                            "Fn::GetAtt": [
+                              "Records",
+                              "Arn"
+                            ]
+                          },
+                          "/launchproof/*"
+                        ]
+                      ]
+                    },
+                    {
+                      "Fn::Join": [
+                        "",
+                        [
+                          {
+                            "Fn::GetAtt": [
+                              "Records",
+                              "Arn"
+                            ]
+                          },
+                          "/launchproof-overview/*"
+                        ]
+                      ]
+                    },
+                    {
+                      "Fn::Join": [
+                        "",
+                        [
+                          {
+                            "Fn::GetAtt": [
+                              "Records",
+                              "Arn"
+                            ]
+                          },
+                          "/launchproof-watch/*"
+                        ]
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "Sid": "FindRecords",
+                  "Effect": "Allow",
+                  "Action": "s3:ListBucket",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Records",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "ApprovalRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ApprovalRole",
+          "Arn"
+        ]
+      },
+      "Description": "GitHub variable LAUNCHPROOF_PARTNER_ROLE_ARN"
+    },
+    "RecordsBucket": {
+      "Value": {
+        "Ref": "Records"
+      },
+      "Description": "GitHub variable LAUNCHPROOF_STATE_BUCKET"
+    }
+  }
+}

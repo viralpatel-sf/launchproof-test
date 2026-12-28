@@ -66,6 +66,8 @@ The code belongs to one exact proposal. If the deal changes or the agent's 47-ho
 | `LAUNCHPROOF_PARTNER_ROLE_ARN` | Role in the partner account. `partnercentral:GetOpportunity` and `partnercentral:UpdateOpportunity`, limited to the Sandbox catalog, plus `s3:GetObject`, `s3:PutObject` and `s3:ListBucket` on the records bucket |
 | `LAUNCHPROOF_STATE_BUCKET` | Name of the records bucket |
 
+`aws/partner-account.json` is a CloudFormation template that creates the partner role and the records bucket. The role also needs `partnercentral:UseSession` to talk to the agent, which the template includes.
+
 Limit the partner role's trust policy to workflows on the main branch, so that a pull request cannot use it. AWS documents an upload bucket for production only, so by default the evidence goes in the message to the agent. Set the action's `upload-bucket` input to attach it as a file instead.
 
 Some resource types cannot be read by AWS's tagging API. The evidence lists them as "not verified".
@@ -153,3 +155,16 @@ python3 -m pytest
 3. Save the role's ARN as the repository variable `LAUNCHPROOF_SANDBOX_ROLE_ARN`.
 4. In **Actions → Sandbox test → Run workflow**, run `check access` first. It changes nothing.
 5. Run `run T1 and T2`. It creates one invented sandbox deal. The deal moves to Launched only if you tick the approval box.
+
+## Full launch test
+
+Runs the whole flow for real: a pull request, a deploy into a test AWS account, a live tag check, approval and a revenue share. The deal is invented and lives in the Partner Central sandbox.
+
+1. In the test account, create a CloudFormation stack from [aws/test-account.json](aws/test-account.json). It makes a read-only role for pull requests, a deploy role that can only manage queues named `launchproof-test-*`, and a bucket for Terraform state. Choose `no` for `CreateGitHubProvider` if the account already has GitHub as an identity provider.
+2. In the partner account, create a stack from [aws/partner-account.json](aws/partner-account.json). It makes the approval role (Sandbox catalog only) and the records bucket. The account must already have GitHub as an identity provider.
+3. Save each stack's outputs as GitHub repository variables. The output descriptions give the variable names.
+4. Run the **Sandbox test** workflow with `create launch test deal`, then put the deal ID and the test account's ID in `.launchproof.toml`.
+5. Run the **LaunchProof setup** workflow to create the revenue ID, and merge the change it makes.
+6. Merge a pull request that adds [the test queue](examples/launch-test/main.tf) with that revenue ID, then reply to LaunchProof's comments on it.
+
+Both stacks keep nothing expensive running. Empty the buckets before you delete the stacks.
