@@ -1,6 +1,7 @@
 # One section per Terraform workspace. This is an invented deal in the Partner Central sandbox.
 [workspaces.default]
 opportunity_id = "O16633371"
+revenue_id = "ra-n6etkly5ab56m"
 customer_account_id = "631259293984"
 deal_owner = "himanshuSeaflux"
 
