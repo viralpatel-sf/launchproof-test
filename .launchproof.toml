@@ -1,11 +1,10 @@
 # One section per Terraform workspace. This is an invented deal in the Partner Central sandbox.
 [workspaces.default]
-opportunity_id = "O16633371"
-revenue_id = "ra-n6etkly5ab56m"
+opportunity_id = "O16633944"
 customer_account_id = "631259293984"
 deal_owner = "himanshuSeaflux"
 
 # Optional
-deal_name = "LaunchProof launch test"
+deal_name = "LaunchProof demo"
 # tag_key = "aws-apn-id"
 # tag_value = "a different value, if the tag should not hold the revenue ID"
