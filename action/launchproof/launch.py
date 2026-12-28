@@ -339,8 +339,10 @@ def ask_for_launch(agent: Agent, text: str, document: Optional[dict[str, str]] =
     reply = agent.ask(text, document=document)
     if reply.approvals:
         return reply, ""
-    return agent.ask("Go ahead with the move to Launched, and change nothing else. Ask for approval before the "
-                     "change. The deal owner will read the points you raised and decide.", reply.session_id), reply.text
+    return agent.ask("Submit the update to Launched now, and change nothing else, so that your formal approval "
+                     "request is created. Don't ask for approval in text. This message is not an approval: the deal "
+                     "owner will read the points you raised and decide on the formal request.",
+                     reply.session_id), reply.text
 
 
 def check_proposal(proposal: dict[str, Any], opportunity_id: str) -> list[tuple[str, Any]]:
@@ -359,6 +361,17 @@ def check_proposal(proposal: dict[str, Any], opportunity_id: str) -> list[tuple[
     if stages != ["Launched"]:
         raise Stop(f"The agent proposed the stage {', '.join(map(str, stages)) or 'nothing'}, not Launched.")
     return fields
+
+
+def other_changes(fields: list[tuple[str, Any]], opportunity: dict[str, Any]) -> list[str]:
+    """Proposed fields, besides the stage, whose value is not already on the opportunity."""
+    current: dict[str, set[str]] = {}
+    for name, value in _flatten(opportunity):
+        current.setdefault(_leaf(name), set()).add(_show(value))
+    ids = {opportunity.get("Id"), opportunity.get("Arn"), CATALOG}
+    return [f"{name}: {_show(value)}" for name, value in fields
+            if _leaf(name) not in ("stage", "clienttoken") and value not in (None, "", *ids)
+            and _show(value) not in current.get(_leaf(name), set())]
 
 
 def _usage(wanted: str) -> str:

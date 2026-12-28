@@ -21,7 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
 from .agent import CATALOG, Agent, AgentError
-from .launch import Stop, _flatten, _show, _stage, ask_for_launch, check_proposal, launch_message
+from .launch import Stop, _flatten, _show, _stage, ask_for_launch, check_proposal, launch_message, other_changes
 
 TITLE = "LaunchProof sandbox test"
 CUSTOMER_ACCOUNT = "111122223333"  # the example account ID from AWS's documentation
@@ -235,6 +235,11 @@ class Sandbox:
                 return
             proposal, session = reply.approvals[0], reply.session_id
             if not self.attempt("The proposal launches exactly this deal", lambda: check_proposal(proposal, opportunity_id)):
+                return
+            extra = other_changes(check_proposal(proposal, opportunity_id), before)
+            if extra:
+                self.report.bad("T1: the proposal would change more than the stage, so it was not approved")
+                self.report.detail("\n".join(extra))
                 return
             if not approved_by:
                 self.report.open("T1: waiting for your approval. " + self._how_to(opportunity_id))

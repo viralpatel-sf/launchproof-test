@@ -380,3 +380,14 @@ def test_confirm_needs_a_person(aws):
     with pytest.raises(AgentError):
         Agent(CREDS, aws.url + "/mcp").confirm("s", "yes", "")
     assert aws.sent == []
+
+
+@pytest.mark.parametrize("extra, approved", [
+    ({"payload": {"Identifier": OPP, "Catalog": "Sandbox", "LifeCycle": {"Stage": "Launched", "ReviewStatus": "Approved"}}}, True),
+    ({"payload": {"Identifier": OPP, "LifeCycle": {"Stage": "Launched", "NextSteps": "Customer signed"}}}, False),
+    ({"payload": {"Identifier": OPP, "LifeCycle": {"Stage": "Launched"}, "NationalSecurity": "Yes"}}, False),
+])
+def test_approval_covers_the_stage_and_nothing_else(aws, extra, approved):
+    aws.wrapped, aws.change = True, extra
+    assert sandbox.main(["test", "--approve", "true"]) == (0 if approved else 1)
+    assert decisions(aws) == (["approve"] if approved else [])

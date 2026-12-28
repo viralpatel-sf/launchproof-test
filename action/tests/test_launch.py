@@ -117,11 +117,12 @@ class World(ThreadingHTTPServer):
 
 
 def nested(block):
-    """The real service's block layout. The approval block is a guess from its other tool blocks."""
+    """The real service's block layout, as seen from the sandbox."""
     if block["type"] == "text":
         return {"type": "ASSISTANT_RESPONSE", "content": {"text": block["text"]}, "timestamp": "t"}
-    return {"type": "toolApprovalRequest", "timestamp": "t", "content": {
-        "toolUseId": block["toolUseId"], "name": block["toolName"], "input": json.dumps(block["parameters"])}}
+    return {"type": "tool_approval_request", "timestamp": "t", "content": {"text": json.dumps({
+        "tool_use_id": block["toolUseId"], "tool_name": block["toolName"], "input": block["parameters"],
+        "tool_description": "d", "requires_approval": None, "display_tool_activity": None})}}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -580,3 +581,10 @@ def test_owner_sees_the_agents_concerns_before_approving(job, world):
     assert [m.get("sessionId") for m in world.sent] == [None, "s-9"]
     assert job.decisions == [] and world.stage == "Committed"
     assert job.reply(f"/launchproof approve {job.code}") == 0 and world.stage == "Launched"
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", None])
+def test_unreadable_wrapped_request_is_refused(text):
+    block = agent_module._plain({"type": "tool_approval_request", "content": {"text": text}})
+    with pytest.raises(launch.Stop):
+        launch.check_proposal(block, OPP)

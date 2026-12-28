@@ -151,25 +151,25 @@ def _unwrap(result: dict) -> dict:
 
 
 def _plain(block: dict) -> dict:
-    """Turns the real service's nested blocks into the flat ones AWS documents.
+    """Turns the real service's nested blocks into the flat ones AWS documents. Seen from the sandbox:
 
-    Seen from the sandbox: {"type": "ASSISTANT_RESPONSE", "content": {"text": ...}}.
-    The nested approval request is inferred from its tool blocks, not yet seen.
+    {"type": "ASSISTANT_RESPONSE", "content": {"text": "..."}}
+    {"type": "tool_approval_request", "content": {"text": "{\\"tool_use_id\\": ..., \\"tool_name\\": ..., \\"input\\": {...}}"}}
     """
-    kind, inner = str(block.get("type", "")).replace("_", "").lower(), block.get("content")
+    kind, inner = block.get("type"), block.get("content")
     if not isinstance(inner, dict):
         return block
-    if kind == "assistantresponse":
+    if kind == "ASSISTANT_RESPONSE":
         return {"type": "text", "text": inner.get("text", "")}
-    if kind == "toolapprovalrequest":
-        parameters = inner.get("parameters", inner.get("input"))
-        if isinstance(parameters, str):
-            try:
-                parameters = json.loads(parameters)
-            except ValueError:
-                pass  # left as text, which the proposal check refuses
-        return {"type": "tool_approval_request", "toolUseId": inner.get("toolUseId"),
-                "toolName": inner.get("toolName", inner.get("name")), "parameters": parameters}
+    if kind == "tool_approval_request":
+        try:
+            request = json.loads(inner.get("text") or "")
+        except (TypeError, ValueError):
+            request = None
+        if not isinstance(request, dict):
+            request = {}  # incomplete, which the proposal check refuses
+        return {"type": kind, "toolUseId": request.get("tool_use_id"), "toolName": request.get("tool_name"),
+                "parameters": request.get("input")}
     return block
 
 
