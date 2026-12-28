@@ -520,3 +520,10 @@ def test_empty_or_multiple_approval_requests_are_refused(job, world, blocks, rea
 def test_untagged_resource_the_api_cannot_read_counts_as_missing(job, world):
     job.evidence(resource("q"), resource("bare", planned=None))
     assert job.run("request") == 1 and "queue.bare does not carry" in world.comments[0]
+
+
+def test_unexpected_reply_is_described_without_its_data(world):
+    world.on_ask = lambda: {"content": [{"type": "text", "text": json.dumps({"secret": "Acme Corp"})}]}
+    with pytest.raises(AgentError) as error:
+        Agent(CREDS, world.url + "/mcp").ask("hi")
+    assert "json-text {secret: text(9)}" in str(error.value) and "Acme" not in str(error.value)

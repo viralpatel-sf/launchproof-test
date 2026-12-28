@@ -141,5 +141,20 @@ def _reply(result: dict, session_id: Optional[str]) -> Reply:
         raise AgentError("the agent asked for approval without saying what it would change")
     session = result.get("sessionId") or meta.get("sessionId") or session_id
     if not session:
-        raise AgentError("the agent did not return a session ID")
+        raise AgentError(f"the agent did not return a session ID. Its reply looked like: {_layout(result)}")
     return Reply(session, text, approvals)
+
+
+def _layout(value: Any, depth: int = 0) -> str:
+    """Field names and types only, so an unexpected reply can be reported without its data."""
+    if isinstance(value, dict) and depth < 6:
+        return "{" + ", ".join(f"{str(k)[:40]}: {_layout(v, depth + 1)}" for k, v in list(value.items())[:20]) + "}"
+    if isinstance(value, list) and depth < 6:
+        return "[" + ", ".join(_layout(v, depth + 1) for v in value[:5]) + "]"
+    if isinstance(value, str):
+        try:
+            inner = json.loads(value)
+        except ValueError:
+            return f"text({len(value)})"
+        return f"json-text {_layout(inner, depth + 1)}" if isinstance(inner, (dict, list)) else f"text({len(value)})"
+    return type(value).__name__
