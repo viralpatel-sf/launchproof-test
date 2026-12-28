@@ -1,4 +1,4 @@
-# Test only: dummy credentials and an invented state file. Never contacts AWS.
+# The full launch test: one small queue, deployed for real into the test account.
 terraform {
   required_providers {
     aws = {
@@ -6,37 +6,26 @@ terraform {
       version = "~> 6.0"
     }
   }
+
+  # The workflows pass the bucket name.
+  backend "s3" {
+    key    = "launchproof-test/terraform.tfstate"
+    region = "us-east-1"
+  }
 }
 
 provider "aws" {
-  region                      = "us-east-1"
-  access_key                  = "test"
-  secret_key                  = "test"
-  skip_credentials_validation = true
-  skip_requesting_account_id  = true
-  skip_metadata_api_check     = true
+  region = "us-east-1"
 
   default_tags {
     tags = {
       owner        = "data-team"
-      project      = "example"
+      "aws-apn-id" = "REVENUE_ID"
+      project      = "launchproof-test"
     }
   }
 }
 
-resource "aws_sqs_queue" "q" {
-  name = "q"
-}
-
-resource "aws_sqs_queue" "r" {
-  name = "r"
-  tags = { team = "x" }
-}
-
-resource "aws_sqs_queue" "reports" {
-  name = "reports"
-}
-
-resource "aws_sqs_queue" "alerts" {
-  name = "alerts"
+resource "aws_sqs_queue" "orders" {
+  name = "launchproof-test-orders"
 }

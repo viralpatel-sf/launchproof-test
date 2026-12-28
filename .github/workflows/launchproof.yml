@@ -52,12 +52,22 @@ jobs:
         with:
           terraform_wrapper: false # the wrapper adds text to the plan JSON
 
+      - name: Sign in to the test account (read-only)
+        if: steps.changes.outputs.found == 'true'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.LAUNCHPROOF_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
       # The plan can contain secrets. It stays in the runner's temp folder.
       - name: Plan
         if: steps.changes.outputs.found == 'true'
         working-directory: ${{ env.TERRAFORM_DIR }}
+        env:
+          STATE_BUCKET: ${{ vars.LAUNCHPROOF_TF_STATE_BUCKET }}
         run: |
-          terraform init -input=false
+          terraform init -input=false -backend-config="bucket=$STATE_BUCKET"
           terraform plan -input=false -lock=false -refresh=false -out="$RUNNER_TEMP/plan.bin"
           terraform show -json "$RUNNER_TEMP/plan.bin" > "$RUNNER_TEMP/plan.json"
 
