@@ -122,6 +122,11 @@ def open_month(text: Optional[str], today: date) -> date:
     return last
 
 
+def has_share(revenue: Any, revenue_id: str, opportunity_id: str, account_id: str, month: date) -> bool:
+    own, _ = _shares(revenue, revenue_id, opportunity_id, account_id, month)
+    return bool(own and own["Status"] == "ACTIVE")
+
+
 def record_share(revenue: Any, revenue_id: str, opportunity_id: str, account_id: str, month: date, percent: Decimal,
                  sleep: Callable[[float], None] = time.sleep) -> Share:
     """Call only for a Launched deal, after its owner chose the percentage."""

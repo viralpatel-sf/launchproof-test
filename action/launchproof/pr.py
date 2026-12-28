@@ -13,7 +13,7 @@ import subprocess
 import sys
 from typing import Any, Callable
 
-from . import comment, config, costs, explain, fixes, lookup
+from . import comment, config, costs, explain, fixes, lookup, override
 from .github import GitHub, GitHubError
 from .rules import BLOCKING, PlanError, Status, evaluate
 
@@ -98,8 +98,15 @@ def _check(args: argparse.Namespace, github: GitHub, number: int, head: str, bas
         except (OSError, ValueError) as error:
             print(f"launchproof: no cost estimate: {error}", file=sys.stderr)
 
+    allowed, override_code = None, override.code_for(report, deal.workspace)
+    if blocking:
+        comments = _optional("Override lookup", lambda: list(github.comments(number))) or []
+        allowed = override.find(comments, override_code, deal.approvers)
+        if allowed:
+            print(f"Override {override_code} by {allowed.person} at {allowed.time}: {json.dumps(allowed.reason)}")
+
     suggested = 0
-    if report.with_status(Status.MISSING):
+    if report.with_status(Status.MISSING) and not allowed:
         diff = _git("diff", "--merge-base", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
                     "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", base, head, "--", "*.tf")
         if diff is None:
@@ -114,12 +121,14 @@ def _check(args: argparse.Namespace, github: GitHub, number: int, head: str, bas
     if args.partner_central == "true":
         found = _optional("Partner Central lookup", lambda: lookup.look_up(deal, lookup.client())) or lookup.UNAVAILABLE
     explanation = None
-    if blocking and args.explain_model:
+    if blocking and not allowed and args.explain_model:
         explanation = _optional("AI explanation",
                                 lambda: explain.explain(report, deal, args.explain_model, explain.client()))
 
     print(json.dumps(report.to_dict(), indent=2))
-    return comment.render(report, deal, spend, suggested, tuple(notes), found, explanation), 1 if blocking else 0
+    body = comment.render(report, deal, spend, suggested, tuple(notes), found, explanation, allowed, override_code,
+                          os.environ.get("GITHUB_RUN_ID", ""))
+    return body, 1 if blocking and not allowed else 0
 
 
 def _optional(name: str, call: Callable[[], Any]) -> Any:

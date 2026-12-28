@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   reply:
-    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/launchproof')
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/launchproof') && !startsWith(github.event.comment.body, '/launchproof override')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

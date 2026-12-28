@@ -40,17 +40,30 @@ class GitHub:
 
     def failing_pulls(self, markers: dict[str, str]) -> dict[str, list[int]]:
         """Open pull requests whose latest LaunchProof result blocks, by workspace."""
-        failing: dict[str, list[int]] = {name: [] for name in markers}
+        return self.checked_pulls(markers, ("\n<!-- launchproof-result:fail -->", "\n<!-- launchproof-result:error -->"))
+
+    def checked_pulls(self, markers: dict[str, str], results: tuple[str, ...] = ("",)) -> dict[str, list[int]]:
+        """Open pull requests that LaunchProof has commented on, by workspace."""
+        found: dict[str, list[int]] = {name: [] for name in markers}
         for pull in self._pages("/pulls", "state=open&"):
-            for comment in self._pages(f"/issues/{pull['number']}/comments"):
-                body = comment.get("body") or ""
-                if (comment.get("user") or {}).get("type") != "Bot":
-                    continue
+            for body in self.bot_comments(pull["number"]):
                 for name, marker in markers.items():
-                    if body.startswith((f"{marker}\n<!-- launchproof-result:fail -->",
-                                        f"{marker}\n<!-- launchproof-result:error -->")):
-                        failing[name].append(pull["number"])
-        return failing
+                    if body.startswith(tuple(marker + result for result in results)):
+                        found[name].append(pull["number"])
+        return found
+
+    def comments(self, pull: int) -> Iterator[dict]:
+        return self._pages(f"/issues/{pull}/comments")
+
+    def bot_comments(self, pull: int) -> Iterator[str]:
+        return (c.get("body") or "" for c in self.comments(pull) if (c.get("user") or {}).get("type") == "Bot")
+
+    def rerun(self, pull: int, run_id: str) -> None:
+        """Repeats a check, but only one that belongs to this pull request's latest commit."""
+        run, now = self._call("GET", f"/actions/runs/{run_id}"), self._call("GET", f"/pulls/{pull}")
+        if now["state"] != "open" or run["event"] != "pull_request" or run["head_sha"] != now["head"]["sha"]:
+            raise GitHubError("the check belongs to an older commit")
+        self._call("POST", f"/actions/runs/{run_id}/rerun")
 
     def suggest(self, pull: int, commit: str, items: list[Suggestion]) -> int:
         """Posts new suggestions. Returns how many are now on the pull request."""
@@ -83,7 +96,7 @@ class GitHub:
                      "User-Agent": "launchproof"})
         try:
             with urllib.request.urlopen(request, timeout=20) as response:
-                return json.load(response)
+                return json.loads(response.read() or b"null")
         except urllib.error.HTTPError as error:
             raise GitHubError(f"{method} {path.split('?')[0]} returned {error.code}") from None
         except (OSError, ValueError) as error:

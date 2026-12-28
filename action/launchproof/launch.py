@@ -6,6 +6,8 @@ request   with the partner account's role: ask the agent to propose Launched
 reply     on a pull request comment: approve, reject or correct the proposal,
           or record the month's revenue share
 overview  on a schedule: write one page that lists every deal
+watch     on a schedule: report stage changes and missing revenue shares
+override  on a pull request comment: record an approver's override and repeat the check
 
 Exit codes: 0 done, 1 stopped for a reason a person must look at, 2 could not run.
 """
@@ -23,11 +25,11 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable, Iterator, Optional
 
-from . import config, evidence as ev, overview
+from . import comment, config, evidence as ev, overview, override, watch
 from .agent import CATALOG, Agent, AgentError, Reply
 from .comment import code
 from .config import Deal
-from .github import GitHub
+from .github import GitHub, GitHubError
 from .revenue import Stop, open_month, record_share, set_up
 from .store import Conflict, Deals, Store
 
@@ -63,7 +65,7 @@ def real_aws() -> Aws:
 def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
          now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> int:
     parser = argparse.ArgumentParser(prog="launchproof.launch")
-    parser.add_argument("command", choices=["setup", "evidence", "request", "reply", "overview"])
+    parser.add_argument("command", choices=["setup", "evidence", "request", "reply", "overview", "watch", "override"])
     parser.add_argument("--config", default=".launchproof.toml")
     parser.add_argument("--workspace", default="")
     parser.add_argument("--state", default="", help="output of `terraform show -json` after the apply")
@@ -80,12 +82,16 @@ def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
             return _setup(args, text, aws)
         if args.command == "evidence":
             return _evidence(args, config.parse(text, args.workspace), aws, now())
-        if not args.state_bucket:
+        if not args.state_bucket and args.command != "override":
             raise ValueError("--state-bucket is required")
         github = GitHub(os.environ.get("GITHUB_API_URL", "https://api.github.com"),
                         os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
         if args.command == "request":
             return _request(args, config.parse(text, args.workspace), aws, github, now())
+        if args.command == "override":
+            return _override(args, text, aws, github)
+        if args.command == "watch":
+            return watch.run(text, aws, github, args.state_bucket, now())
         if args.command == "overview":
             return overview.run(text, aws.selling(), Deals(aws.s3(), args.state_bucket), github, args.output, now())
         return _reply(args, text, aws, github, now())
@@ -156,6 +162,8 @@ def _reply(args: argparse.Namespace, text: str, aws: Aws, github: GitHub, now: d
     pull = event["issue"]["number"]
     if event.get("action") != "created" or "pull_request" not in event["issue"] or not body.startswith("/launchproof"):
         return 0
+    if re.match(r"/launchproof\s+override\b", body):  # its own workflow handles these
+        return 0
     deals = [config.parse(text, name) for name in config.workspaces(text)]
     owners = {d.deal_owner.lower() for d in deals}
     store = Store(aws.s3(), args.state_bucket, github.repository, pull)
@@ -202,6 +210,54 @@ def _reply(args: argparse.Namespace, text: str, aws: Aws, github: GitHub, now: d
         flow.say(f"## ⚠️ Check this deal by hand\n\n{code(error, MAX_VALUE)}\n\n{flow.stage_now()} "
                  f"Request {code(wanted)} can't be used again. Rerun the deploy workflow to make a new one.")
         return 1
+
+
+def _override(args: argparse.Namespace, text: str, aws: Aws, github: GitHub) -> int:
+    """Records the override (F12), then repeats the check, which reads the comment and decides."""
+    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as handle:
+        event = json.load(handle)
+    said, pull = event["comment"], event["issue"]["number"]
+    body, person = said["body"] or "", said["user"]["login"]
+    if (event.get("action") != "created" or "pull_request" not in event["issue"]
+            or not re.match(r"/launchproof\s+override\b", body)):
+        return 0
+    store = Store(aws.s3(), args.state_bucket, github.repository, pull) if args.state_bucket else None
+    deals = [config.parse(text, name) for name in config.workspaces(text)]
+    mine = [d for d in deals if person.lower() in {a.lower() for a in d.approvers}]
+    if not mine:
+        if store:
+            store.log("ignored_override", person, comment=said.get("id"))
+        print(f"{person} is not an override approver, so the comment was ignored.")
+        return 0
+    given = override.parse(body)
+    if not given:
+        github.comment(pull, "I couldn't read that. Use the code from the failed check, and give a reason of "
+                             f"{override.MIN_REASON} to {override.MAX_REASON} characters:\n\n"
+                             "```\n/launchproof override CODE why this is acceptable\n```")
+        return 0
+    wanted, reason = given
+    bodies = list(github.bot_comments(pull))
+    for deal in mine:
+        found = [m for b in bodies if b.startswith(comment.marker(deal.workspace)) and (m := override.read_marker(b))]
+        if found and found[0][0] == wanted:
+            break
+    else:
+        github.comment(pull, f"{code(wanted)} doesn't match a failed check that you can override, so nothing was changed. "
+                             "Use the code from the latest result.")
+        return 0
+    if store:
+        store.log("override", person, code=wanted, workspace=deal.workspace, reason=reason, commented_at=said["created_at"])
+    print(f"Override {wanted} for {deal.workspace} by {person} at {said['created_at']}: {json.dumps(reason)}")
+    record = (f"## 📝 Override recorded\n\n| Person | Time | Reason |\n|---|---|---|\n"
+              f"| {code(person)} | {code(said['created_at'])} | {code(reason, MAX_NOTE)} |\n\n")
+    try:
+        github.rerun(pull, found[0][1])
+    except GitHubError as error:
+        github.comment(pull, record + f"The check could not be repeated ({code(error)}). Rerun the LaunchProof check by hand.")
+        return 1
+    github.comment(pull, record + "The check is running again and will take this into account. "
+                                  "Keep the override comment as it is: editing or deleting it cancels the override.")
+    return 0
 
 
 def _share(args: argparse.Namespace, body: str, deals: list[Deal], aws: Aws, github: GitHub, store: Store,

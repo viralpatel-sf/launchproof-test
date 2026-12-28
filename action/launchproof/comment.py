@@ -8,6 +8,8 @@ from typing import Optional
 from .config import Deal
 from .costs import Spend
 from .lookup import Lookup
+from .override import Override
+from .override import marker as override_marker
 from .rules import BLOCKING, Finding, Report, Status
 
 # Together these keep the worst case under GitHub's 65,536 character limit.
@@ -37,15 +39,20 @@ def escape(text: object, limit: int = MAX_TEXT) -> str:
 
 
 def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 0,
-           notes: tuple[str, ...] = (), found: Optional[Lookup] = None, explanation: Optional[str] = None) -> str:
+           notes: tuple[str, ...] = (), found: Optional[Lookup] = None, explanation: Optional[str] = None,
+           override: Optional[Override] = None, override_code: str = "", run_id: str = "") -> str:
     if found and not found.available:
         notes += ("Deal details are unavailable because Partner Central could not be read. "
                   "The tag check above does not depend on it.",)
     elif found and found.problem:
         notes += (found.problem,)
     blocking = report.with_status(*BLOCKING)
-    lines = [marker(deal.workspace), result_marker(report.result)]
-    if blocking:
+    lines = [marker(deal.workspace), result_marker("override" if override else report.result)]
+    if blocking and override_code and run_id and not override:
+        lines.append(override_marker(override_code, run_id))
+    if override:
+        lines.append("## ⚠️ Allowed by an override: the AWS credit tag is still missing or wrong")
+    elif blocking:
         lost = any(f.lost for f in blocking)
         lines.append("## ❌ Merge blocked: this change "
                      + ("drops AWS credit on a deal" if lost else "is missing the AWS credit tag"))
@@ -63,9 +70,16 @@ def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 
         lines += [f"| {code(f.address)} | {_problem(f)} |" for f in blocking[:MAX_ROWS]]
         if len(blocking) > MAX_ROWS:
             lines += ["", f"…and {len(blocking) - MAX_ROWS} more. The job log has the full list."]
-        if explanation:
+        if override:
+            lines += ["", f"**Override by {code(override.person)}** at {code(override.time)}: "
+                          f"{escape(override.reason, 600)}", "",
+                      "It covers only the problems above. If they change, the check fails again."]
+        elif explanation:
             lines += ["", f"**Explanation, written by AI:** {escape(explanation, 1000)}"]
-        lines += _how_to_fix(report, suggested)
+        if not override:
+            lines += _how_to_fix(report, suggested)
+            if override_code:
+                lines += _how_to_override(deal, override_code)
 
     unknown = report.with_status(Status.UNKNOWN)
     if unknown or report.warnings or notes:
@@ -132,6 +146,13 @@ def _how_to_fix(report: Report, suggested: int) -> list[str]:
         lines += ["", "Resources with a different value are never changed automatically. "
                       "Ask the deal owner which value to keep."]
     return lines
+
+
+def _how_to_override(deal: Deal, override_code: str) -> list[str]:
+    names = ", ".join(code(name) for name in deal.approvers)
+    return ["", "<details><summary>Need to merge without the tag?</summary>", "",
+            f"One of these people can allow it by commenting with a reason: {names}", "",
+            f"```\n/launchproof override {override_code} why this is acceptable\n```", "", "</details>"]
 
 
 def _hcl(text: str) -> str:

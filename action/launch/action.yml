@@ -2,7 +2,7 @@ name: LaunchProof launch
 description: Reads tags back after a deploy and asks a person to approve the Partner Central update
 inputs:
   command:
-    description: setup, evidence, request, reply or overview
+    description: setup, evidence, request, reply, overview, watch or override
     required: true
   workspace:
     description: Terraform workspace, for setup, evidence and request
@@ -14,7 +14,7 @@ inputs:
     description: Where evidence writes its result and request reads it
     default: ${{ runner.temp }}/launchproof-evidence.json
   state-bucket:
-    description: Private S3 bucket for approval records, for request, reply and overview
+    description: Private S3 bucket for approval records. Required for request, reply, overview and watch
     default: ""
   bucket-region:
     description: Region of the state bucket

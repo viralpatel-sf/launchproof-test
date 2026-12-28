@@ -76,20 +76,52 @@ class Deals:
 
     def load(self) -> list[dict[str, Any]]:
         """One entry per checked workspace, with its last deploy if there is one."""
+        return [{**f["check.json"], "deploy": f.get("deploy.json")}
+                for _, f in sorted(self._files(self._PREFIX).items()) if "check.json" in f]
+
+    def deploys(self, repository: str) -> list[dict[str, Any]]:
+        """The last deploy of each workspace in one repository."""
+        from urllib.parse import unquote
+        return [{"workspace": unquote(folder.rpartition("/")[2]), "deploy": f["deploy.json"]}
+                for folder, f in self._files(f"{self._PREFIX}{repository}/").items() if "deploy.json" in f]
+
+    def _files(self, prefix: str) -> dict[str, dict[str, Any]]:
         files: dict[str, dict[str, Any]] = {}
         token: dict[str, str] = {}
         while True:
-            page = self._s3.list_objects_v2(Bucket=self._bucket, Prefix=self._PREFIX, **token)
+            page = self._s3.list_objects_v2(Bucket=self._bucket, Prefix=prefix, **token)
             for item in page.get("Contents") or []:
                 folder, _, name = item["Key"].rpartition("/")
                 body = self._s3.get_object(Bucket=self._bucket, Key=item["Key"])["Body"].read()
                 files.setdefault(folder, {})[name] = json.loads(body)
             if not page.get("IsTruncated"):
-                break
+                return files
             token = {"ContinuationToken": page["NextContinuationToken"]}
-        return [{**f["check.json"], "deploy": f.get("deploy.json")} for _, f in sorted(files.items()) if "check.json" in f]
 
     def _save(self, repository: str, workspace: str, name: str, data: dict[str, Any]) -> None:
         from urllib.parse import quote
         self._s3.put_object(Bucket=self._bucket, Body=json.dumps(data).encode(), ContentType="application/json",
                             Key=f"{self._PREFIX}{repository}/{quote(workspace, safe='')}/{name}.json")
+
+
+class Notes:
+    """What the scheduled watch has already seen and sent for one deal."""
+
+    def __init__(self, s3: Any, bucket: str, repository: str, workspace: str) -> None:
+        from urllib.parse import quote
+        self._s3, self._bucket = s3, bucket
+        self._prefix = f"launchproof-watch/{repository}/{quote(workspace, safe='')}"
+
+    def get(self, name: str) -> Optional[dict[str, Any]]:
+        from botocore.exceptions import ClientError
+        try:
+            reply = self._s3.get_object(Bucket=self._bucket, Key=f"{self._prefix}/{name}.json")
+        except ClientError as error:
+            if error.response["Error"]["Code"] in ("NoSuchKey", "404"):
+                return None
+            raise
+        return json.loads(reply["Body"].read())
+
+    def put(self, name: str, data: dict[str, Any]) -> None:
+        self._s3.put_object(Bucket=self._bucket, Key=f"{self._prefix}/{name}.json", ContentType="application/json",
+                            Body=json.dumps(data).encode())

@@ -31,6 +31,19 @@ If Partner Central or the model can't be reached, the check still runs and gives
 
 To price the affected resources instead, pass an Infracost breakdown JSON file as the action's `costs` input. With neither source, the comment says "not available".
 
+### Allow an override (optional)
+
+When a change must be merged without the tag, a named person can allow it by commenting on the pull request with the code from the failed check and a reason of at least 10 characters:
+
+```
+/launchproof override CODE why this is acceptable
+```
+
+1. Copy `examples/launchproof-override.yml` to `.github/workflows/`, and replace `YOUR-ORG` and `COMMIT-SHA`.
+2. The deal owner can override by default. To name other people, add `override_approvers = ["username"]` to the deal in `.launchproof.toml`.
+
+The person, reason and time appear on the pull request, and in the records bucket if you have one. The code covers one exact set of problems, so a push that changes them needs a new override. Editing or deleting the override comment cancels it the next time the check runs. An approver can override their own pull request; require a review as well if you don't want that. A plan that can't be checked can't be overridden.
+
 ## Set up the launch job
 
 After a deploy, LaunchProof reads the live tags back, asks the Partner Central agent to propose moving the deal to Launched, and posts the proposal on the merged pull request. Nothing changes until the deal owner replies. **It uses the Sandbox catalog only.**
@@ -79,6 +92,15 @@ AWS links revenue to a deal one month at a time, and only once the deal is Launc
 The second form names a month and a workspace. The comment is the approval, so only the deal owner's counts. LaunchProof reads the entry back from AWS before it reports success. If other deals on the same revenue ID would take the month above 100%, nothing is recorded, and the reply shows the total and what is left.
 
 You can record this month, or last month until the 7th (UTC). A new percentage replaces the old one. The partner role also needs `partnercentral:ListRevenueAttributionAllocations`, `StartRevenueAttributionAllocationsTask` and `GetRevenueAttributionAllocationsTask`.
+
+## Watch for stage changes and missing shares
+
+Copy `examples/launchproof-watch.yml` to `.github/workflows/`, and replace `YOUR-ORG` and `COMMIT-SHA`. Every hour, it reads each deal in the config file and:
+
+- comments on the deal's open pull requests and its last deployed one when the stage in Partner Central changes. The first run only notes the current stage
+- mentions the deal owner once if a Launched deal has no revenue share for last month. It does this from the 1st to the 7th (UTC), while the share can still be recorded
+
+It uses the partner role and the records bucket, and never changes Partner Central. In a private repository, hourly runs use about 720 GitHub Actions minutes a month; edit the `cron` line to run it less often.
 
 ## Set up the deals overview
 

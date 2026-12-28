@@ -30,6 +30,7 @@ class Deal:
     deal_owner: str
     name: str
     expected: ExpectedTag
+    approvers: tuple[str, ...] = ()  # who may override a failed check (F12)
 
 
 def workspaces(text: str) -> list[str]:
@@ -62,8 +63,12 @@ def parse(text: str, workspace: str) -> Deal:
     for field in sorted(_OPTIONAL & entry.keys()):
         if not isinstance(entry[field], str) or not entry[field].strip():
             problems.append(f"{field} must be non-empty text")
-    for field in sorted(entry.keys() - _REQUIRED.keys() - _OPTIONAL):
+    for field in sorted(entry.keys() - _REQUIRED.keys() - _OPTIONAL - {"override_approvers"}):
         problems.append(f"{field} is not a known field")
+    approvers, name = entry.get("override_approvers", [entry.get("deal_owner")]), _REQUIRED["deal_owner"][0]
+    if "override_approvers" in entry and not (isinstance(approvers, list) and approvers and all(
+            isinstance(a, str) and name.fullmatch(a) for a in approvers)):
+        problems.append("override_approvers must be a list of GitHub usernames without @")
     if problems:
         raise ConfigError(f"workspace {workspace!r}: " + "; ".join(problems))
 
@@ -72,4 +77,4 @@ def parse(text: str, workspace: str) -> Deal:
     except ValueError as error:
         raise ConfigError(f"workspace {workspace!r}: {error}") from None
     return Deal(workspace, entry["opportunity_id"], entry["revenue_id"], entry["customer_account_id"],
-                entry["deal_owner"], entry.get("deal_name", entry["opportunity_id"]), expected)
+                entry["deal_owner"], entry.get("deal_name", entry["opportunity_id"]), expected, tuple(approvers))
