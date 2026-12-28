@@ -172,7 +172,6 @@
                   "Effect": "Allow",
                   "Action": [
                     "s3:GetObject",
-                    "s3:GetObjectVersion",
                     "s3:PutObject"
                   ],
                   "Resource": [
@@ -229,6 +228,14 @@
                       "Records",
                       "Arn"
                     ]
+                  }
+                },
+                {
+                  "Sid": "SendEvidence",
+                  "Effect": "Allow",
+                  "Action": "s3:PutObject",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::aws-partner-central-marketplace-ephemeral-writeonly-files/${AWS::AccountId}/*"
                   }
                 }
               ]

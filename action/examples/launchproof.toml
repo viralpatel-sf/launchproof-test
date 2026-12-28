@@ -10,3 +10,8 @@ deal_name = "Example Corp data platform"
 # override_approvers = ["octocat"]  # who may allow a failed check; the deal owner if left out
 # tag_key = "aws-apn-id"
 # tag_value = "a different value, if the tag should not hold the revenue ID"
+
+# Optional: deals the overview leaves out, such as old test deals. A deal that
+# has a repository is always shown.
+# [overview]
+# hide = ["O1234567891"]

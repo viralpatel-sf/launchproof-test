@@ -22,7 +22,7 @@ _LABELS = {
     "decision_failed": "Decision could not be completed", "changed_without_approval": "Changed without approval",
     "launched": "Launched in Partner Central", "stage_changed": "Stage changed", "share_requested": "Revenue share requested",
     "share_recorded": "Revenue share recorded", "share_failed": "Revenue share failed", "share_reminder": "Share reminder sent"}
-_HIDDEN = {"time", "event", "person", "workspace", "pull", "parameters", "comment", "run"}
+_HIDDEN = {"time", "event", "person", "workspace", "opportunity_id", "pull", "parameters", "comment", "run"}
 
 
 def record(text: str, s3: Any, bucket: str, github: GitHub) -> int:
@@ -44,7 +44,7 @@ def record(text: str, s3: Any, bucket: str, github: GitHub) -> int:
         # The comment is from an earlier run if it disagrees with how this run ended.
         if (result in _GREEN) != (conclusion == "success") or not result:
             result = "could not be checked"
-        Store(s3, bucket, github.repository, pull, name).log(
+        Store(s3, bucket, github.repository, pull, name, config.opportunities(text)).log(
             "check", person, result=result, commit=run["head_sha"][:12], checked_at=run["updated_at"], run=run["id"])
         print(f"{name}: {result}")
     return 0
@@ -52,7 +52,7 @@ def record(text: str, s3: Any, bucket: str, github: GitHub) -> int:
 
 def show(text: str, workspace: str, s3: Any, bucket: str, repository: str) -> int:
     deal = config.parse(text, workspace)
-    entries = history(s3, bucket, repository, workspace)
+    entries = history(s3, bucket, repository, workspace, deal.opportunity_id, deal.revenue_id)
     lines = [f"## History of {code(deal.name)} ({code(deal.opportunity_id)})", ""]
     if entries:
         lines += ["| Time (UTC) | Pull request | What happened | Person | Details |", "|---|---|---|---|---|"]

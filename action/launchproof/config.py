@@ -41,6 +41,26 @@ def workspaces(text: str) -> list[str]:
     return sorted(found) if isinstance(found, dict) else []
 
 
+def opportunities(text: str) -> dict[str, str]:
+    """Each workspace's opportunity ID, even before its other fields are filled in."""
+    names = workspaces(text)
+    entries = tomllib.loads(text)["workspaces"] if names else {}
+    return {name: str(entries[name].get("opportunity_id", "")) for name in names if isinstance(entries[name], dict)}
+
+
+def hidden(text: str) -> set[str]:
+    """Deals the overview leaves out, such as old test deals."""
+    try:
+        section = tomllib.loads(text).get("overview", {})
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"the config file is not valid TOML: {error}") from None
+    found = section.get("hide", []) if isinstance(section, dict) else None
+    pattern = _REQUIRED["opportunity_id"][0]
+    if not isinstance(found, list) or not all(isinstance(i, str) and pattern.fullmatch(i) for i in found):
+        raise ConfigError("[overview] hide must be a list of opportunity IDs")
+    return set(found)
+
+
 def parse(text: str, workspace: str) -> Deal:
     try:
         data = tomllib.loads(text)

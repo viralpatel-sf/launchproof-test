@@ -72,7 +72,7 @@ def headline(rows: list[Row], error: Optional[str]) -> str:
     return "Every deal is covered" if len(rows) > 1 else "Your deal is covered"
 
 
-def render(rows: list[Row], now: datetime, error: Optional[str], server: str) -> str:
+def render(rows: list[Row], now: datetime, error: Optional[str], server: str, hidden: int = 0) -> str:
     parts = []
     for group in Group:
         members = [r for r in rows if r.group is group]
@@ -90,10 +90,14 @@ def render(rows: list[Row], now: datetime, error: Optional[str], server: str) ->
             f"<title>LaunchProof deals</title><style>{_CSS}</style></head><body><main>"
             f"<h1>{headline(rows, error)}</h1>"
             f'<p class="about">Updated {now.day} {now:%B %Y at %H:%M} UTC. These are Partner Central sandbox deals, '
-            f"not live client deals.</p>{note}{''.join(parts)}</main></body></html>\n")
+            f"not live client deals.{_hidden(hidden)}</p>{note}{''.join(parts)}</main></body></html>\n")
 
 
-def summary(rows: list[Row], error: Optional[str]) -> str:
+def _hidden(count: int) -> str:
+    return f" {_deals(count)} without a repository {'is' if count == 1 else 'are'} hidden by the config file." if count else ""
+
+
+def summary(rows: list[Row], error: Optional[str], hidden: int = 0) -> str:
     """A short version for the workflow run's page on GitHub."""
     lines = [f"## {headline(rows, error)}", ""]
     if error:
@@ -101,6 +105,8 @@ def summary(rows: list[Row], error: Optional[str]) -> str:
     if rows:
         lines += ["| Deal | Status | What to do |", "|---|---|---|"]
         lines += [f"| {code(r.name)} | {r.group.value} | {escape(' '.join(r.notes)) or 'Nothing'} |" for r in rows[:100]]
+    if hidden:
+        lines += ["", _hidden(hidden).strip()]
     return "\n".join(lines) + "\n"
 
 

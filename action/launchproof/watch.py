@@ -46,7 +46,7 @@ def _one(deal: Deal, open_pulls: list[int], deployed: int | None, aws: Any, s3: 
             for pull in sorted({*open_pulls, *([deployed] if deployed else [])}):
                 mark = f"<!-- launchproof-deal:{comment.marker(deal.workspace)[17:33]} -->"
                 github.upsert_comment(pull, mark, _stage_body(mark, deal, seen["stage"], stage, now))
-                Store(s3, bucket, github.repository, pull).log(
+                Store(s3, bucket, github.repository, pull, deals={deal.workspace: deal.opportunity_id}).log(
                     "stage_changed", "Partner Central", workspace=deal.workspace, before=seen["stage"], after=stage)
             print(f"{deal.workspace}: {seen['stage']} is now {stage}")
         notes.put("stage", state)  # last, so that a failed comment is tried again
@@ -72,7 +72,7 @@ def _remind(deal: Deal, pull: int | None, aws: Any, s3: Any, github: GitHub, buc
         f"```\n/launchproof share 100 {month:%Y-%m} {deal.workspace}\n```", "",
         "If the customer had no usage for this deal that month, you can ignore this. It's the only reminder."]))
     notes.put(name, {"sent_at": now.isoformat(timespec="seconds"), "pull": pull})
-    Store(s3, bucket, github.repository, pull).log("share_reminder", "launchproof", workspace=deal.workspace,
+    Store(s3, bucket, github.repository, pull, deals={deal.workspace: deal.opportunity_id}).log("share_reminder", "launchproof", workspace=deal.workspace,
                                                    month=f"{month:%Y-%m}", owner=deal.deal_owner)
 
 

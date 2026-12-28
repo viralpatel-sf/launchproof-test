@@ -63,12 +63,12 @@ The code belongs to one exact proposal. If the deal changes or the agent's 47-ho
 | Variable | Value |
 |---|---|
 | `LAUNCHPROOF_DEPLOY_ROLE_ARN` | Role in the customer's account. Your deploy permissions plus `tag:GetResources` |
-| `LAUNCHPROOF_PARTNER_ROLE_ARN` | Role in the partner account. `partnercentral:GetOpportunity` and `partnercentral:UpdateOpportunity`, limited to the Sandbox catalog, plus `s3:GetObject`, `s3:GetObjectVersion`, `s3:PutObject` and `s3:ListBucket` on the records bucket |
+| `LAUNCHPROOF_PARTNER_ROLE_ARN` | Role in the partner account. `partnercentral:GetOpportunity` and `partnercentral:UpdateOpportunity`, limited to the Sandbox catalog, plus `s3:GetObject`, `s3:PutObject` and `s3:ListBucket` on the records bucket |
 | `LAUNCHPROOF_STATE_BUCKET` | Name of the records bucket |
 
 `aws/partner-account.json` is a CloudFormation template that creates the partner role and the records bucket. The role also needs `partnercentral:UseSession` to talk to the agent, which the template includes.
 
-Limit the partner role's trust policy to workflows on the main branch, so that a pull request cannot use it. The evidence is saved as a text file in the records bucket and linked in the message to the agent, which also holds the same text. If the agent refuses the file, it gets the text alone. AWS documents its own upload bucket for production only; to use one, set the action's `upload-bucket` input.
+Limit the partner role's trust policy to workflows on the main branch, so that a pull request cannot use it. The evidence is uploaded as a text file to AWS's own bucket, `aws-partner-central-marketplace-ephemeral-writeonly-files`, because the agent refuses files from anywhere else. The partner role can only write under its own account ID there. A copy stays in the records bucket, and the message holds the same text in case the file can't be used.
 
 Some resource types cannot be read by AWS's tagging API. The evidence lists them as "not verified".
 
@@ -125,6 +125,13 @@ One page lists every open sandbox deal as covered, at risk or missing an account
 1. Copy `examples/launchproof-overview.yml` to `.github/workflows/` in each linked repository. Repositories that share the records bucket appear on the same page.
 2. Add `partnercentral:ListOpportunities` to the partner role.
 3. Run the workflow, then open `deals.html` from the run's artifacts. It also runs every weekday morning.
+
+To leave out old test deals, list them in the config file. The page says how many are hidden, and a deal that has a repository is always shown:
+
+```toml
+[overview]
+hide = ["O1234567891"]
+```
 
 The page holds deal and customer names, so keep these repositories private when you move beyond the sandbox.
 

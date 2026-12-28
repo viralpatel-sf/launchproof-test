@@ -20,7 +20,7 @@ inputs:
     description: Region of the state bucket
     default: us-east-1
   upload-bucket:
-    description: Optional Partner Central upload bucket for the evidence file. Without it, the file is linked from the state bucket
+    description: Bucket the evidence file is uploaded to. Leave it empty to use the one the Partner Central agent reads from
     default: ""
   output:
     description: Where overview writes its page

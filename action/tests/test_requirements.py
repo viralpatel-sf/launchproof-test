@@ -10,7 +10,7 @@ from launchproof import comment, launch
 from launchproof.agent import Agent, AgentError
 from launchproof.fixes import suggestions
 from launchproof.rules import ExpectedTag, Finding, Status
-from test_launch import CREDS, NOW, OPP, VALUE, job, world  # noqa: F401 (fixtures)
+from test_launch import ACCOUNT, CREDS, NOW, OPP, VALUE, job, world  # noqa: F401 (fixtures)
 from test_pr import api, removed, run as pr_run  # noqa: F401 (fixtures)
 from test_followup import MARK, failed_check, hub, watch  # noqa: F401 (fixtures)
 
@@ -59,10 +59,28 @@ def test_agent_gets_the_evidence_as_a_file(job, world):  # noqa: F811
     job.request()
     file = world.sent[0]["content"][1]
     assert file["type"] == "document" and file["filename"].endswith(".txt")
-    assert re.fullmatch(r"s3://records/launchproof/o/r/7/evidence/launchproof-.+\.txt\?versionId=v1", file["s3Uri"])
-    text = next(v for k, v in job.s3.objects.items() if "/evidence/" in k).decode()
+    assert re.fullmatch(rf"s3://{launch.UPLOAD_BUCKET}/{ACCOUNT}/launchproof-.+\.txt\?versionId=v1", file["s3Uri"])
+    text = next(v for k, v in job.s3.objects.items() if "/evidence/" in k).decode()  # our own copy
     for part in ("Commit:", "Deployed at:", "Customer AWS account:", "verified: aws_sqs_queue.q"):
         assert part in text
+
+
+def test_failed_upload_does_not_stop_the_request(job, world, capsys):  # noqa: F811
+    real = job.s3.put_object
+
+    def refuse(**p):
+        if p["Bucket"] == launch.UPLOAD_BUCKET:
+            raise RuntimeError("AccessDenied")
+        return real(**p)
+    job.s3.put_object = refuse
+    assert job.request() == 0
+    assert [b["type"] for b in world.sent[0]["content"]] == ["text"] and "AccessDenied" in capsys.readouterr().err
+
+
+def test_template_lets_the_role_write_only_its_own_evidence():
+    role = json.loads((ROOT / "aws" / "partner-account.json").read_text())["Resources"]["ApprovalRole"]["Properties"]
+    (rule,) = [x for x in role["Policies"][0]["PolicyDocument"]["Statement"] if launch.UPLOAD_BUCKET in json.dumps(x)]
+    assert rule["Action"] == "s3:PutObject" and rule["Resource"]["Fn::Sub"].endswith(f"{launch.UPLOAD_BUCKET}/${{AWS::AccountId}}/*")
 
 
 def test_agent_that_cannot_read_the_file_still_gets_the_text(job, world):  # noqa: F811
@@ -156,10 +174,30 @@ def test_history_reads_from_start_to_finish(job, world, monkeypatch, capsys):  #
     assert "other-person" not in out
 
 
+@pytest.mark.parametrize("named", [True, False])
+def test_history_leaves_out_an_earlier_deal_on_the_same_workspace(job, world, capsys, named):  # noqa: F811
+    old = {"default": "O999"} if named else {}
+    store = launch.Store(job.s3, "records", "o/r", 3, "default", old)
+    store.save({"workspace": "default", "opportunity_id": "O999"}, None)
+    store.log("approved", "earlier-person")
+    launch.Store(job.s3, "records", "o/r", "setup", "default", old).log(
+        "revenue_id_created", "earlier-person", revenue_id="ra-0000000000000")
+    if named:  # nothing else says which deal this pull request was for
+        launch.Store(job.s3, "records", "o/r", 4, "default", old).log("check", "earlier-engineer", result="pass")
+    launch.Store(job.s3, "records", "o/r", 3).log("ignored_reply", "earlier-stranger")
+    launch.Store(job.s3, "records", "o/r", 5, "default").log("check", "engineer", result="fail")  # deal not known
+    job.request()
+    assert {e["opportunity_id"] for e in job.s3.log if e["event"] == "requested"} == {OPP}
+    capsys.readouterr()
+    assert job.run("history") == 0
+    out = capsys.readouterr().out
+    assert "earlier-" not in out and "Launch approval requested" in out and "engineer" in out
+
+
 def test_every_entry_for_a_deal_names_it(job, world):  # noqa: F811
     job.request()
     job.reply(f"/launchproof approve {job.code}")
-    assert {e["workspace"] for e in job.s3.log} == {"default"}
+    assert {(e["workspace"], e["opportunity_id"]) for e in job.s3.log} == {("default", OPP)}
 
 
 def test_agent_conversation_is_kept(job, world):  # noqa: F811

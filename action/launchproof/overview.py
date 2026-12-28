@@ -39,7 +39,7 @@ class Row:
 
 def run(text: str, selling: Any, deals: Any, github: Any, output: str, now: datetime) -> int:
     from .page import render, summary
-    names = config.workspaces(text)
+    names, hide = config.workspaces(text), config.hidden(text)
     parsed = [config.parse(text, name) for name in names]
     failing = github.failing_pulls({name: comment.marker(name) for name in names})
     for deal in parsed:
@@ -47,18 +47,22 @@ def run(text: str, selling: Any, deals: Any, github: Any, output: str, now: date
     # A workspace taken out of this repository's config is no longer a deal here.
     known = [d for d in deals.load() if d["repository"] != github.repository or d["workspace"] in names]
 
-    error = None
+    error, hidden = None, 0
     try:
         opportunities: Optional[list[dict]] = _opportunities(selling)
+        # A deal with a repository always stays, so this can't hide lost credit.
+        linked = {d["opportunity_id"] for d in known}
+        shown = [o for o in opportunities if o["Id"] not in hide or o["Id"] in linked]
+        opportunities, hidden = shown, len(opportunities) - len(shown)
     except Exception as problem:
         print(f"launchproof: Partner Central could not be read: {problem}", file=sys.stderr)
         opportunities, error = None, "Partner Central couldn't be reached, so no deal is shown as covered."
     rows = build(opportunities, known, now)
     with open(output, "w", encoding="utf-8") as handle:
-        handle.write(render(rows, now, error, os.environ.get("GITHUB_SERVER_URL", "https://github.com")))
+        handle.write(render(rows, now, error, os.environ.get("GITHUB_SERVER_URL", "https://github.com"), hidden))
     if path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(path, "a", encoding="utf-8") as handle:
-            handle.write(summary(rows, error))
+            handle.write(summary(rows, error, hidden))
     print(f"{len(rows)} deals written to {output}")
     return 1 if error else 0
 

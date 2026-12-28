@@ -194,3 +194,30 @@ def test_only_the_three_statuses_in_the_requirements():
 def test_outage_does_not_claim_a_loss():
     rows = build(None, [place()], NOW)
     assert headline(rows, "down") == "Deal details are unavailable right now"
+
+
+def overview(job, deals, hide):  # noqa: F811
+    path = job.dir / "c.toml"
+    path.write_text(path.read_text() + f"\n[overview]\nhide = {hide}\n")
+    return view(job)
+
+
+def test_chosen_deals_are_hidden_and_counted(job, deals):  # noqa: F811
+    deals.deals = [opp(), opp("O5", title="Old one"), opp("O6", title="Old two"), opp("O7", title="Kept")]
+    code, page = overview(job, deals, '["O5", "O6"]')
+    assert code == 0 and "Old one" not in page and "Old two" not in page and "Kept" in page
+    assert "2 deals without a repository are hidden by the config file." in page and "of 2 deals" in page
+    assert "2 deals without a repository are hidden" in (job.dir / "summary.md").read_text()
+
+
+def test_a_deal_with_a_repository_cannot_be_hidden(job, deals):  # noqa: F811
+    deals.deals = [opp()]
+    page = overview(job, deals, f'["{OPP}"]')[1]
+    assert OPP in page and "hidden by" not in page
+
+
+@pytest.mark.parametrize("hide", ['"O5"', '["5"]', "[5]"])
+def test_wrong_hide_list_is_an_error(job, deals, hide):  # noqa: F811
+    path = job.dir / "c.toml"
+    path.write_text(path.read_text() + f"\n[overview]\nhide = {hide}\n")
+    assert job.run("overview", "--output", str(job.dir / "deals.html")) == 2  # could not run

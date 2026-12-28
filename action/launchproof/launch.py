@@ -36,6 +36,8 @@ from .revenue import Stop, open_month, record_share, set_up
 from .store import Conflict, Deals, Notes, Store
 
 SESSION_LIFE = timedelta(hours=47)  # AWS ends sessions at 48 hours
+# The only bucket the agent accepts files from, in the Sandbox catalog too. Each account writes under its own ID.
+UPLOAD_BUCKET = "aws-partner-central-marketplace-ephemeral-writeonly-files"
 MAX_FIELDS, MAX_VALUE, MAX_TOTAL, MAX_NOTE, MAX_CONCERNS = 40, 1000, 6000, 1000, 3000
 _SHARE = re.compile(r"/launchproof\s+share\s+([0-9]{1,3}(?:\.[0-9]{1,2})?)\s*%?(?:\s+([0-9]{4}-[0-9]{2}))?(?:\s+(\S+))?")
 _COMMAND = re.compile(r"/launchproof\s+(approve|reject|correct)\s+([0-9a-f]{8})(?:\s+(.*))?", re.S)
@@ -74,7 +76,7 @@ def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
     parser.add_argument("--state", default="", help="output of `terraform show -json` after the apply")
     parser.add_argument("--evidence", default="evidence.json")
     parser.add_argument("--state-bucket", default="", help="private S3 bucket for approval records")
-    parser.add_argument("--upload-bucket", default="", help="optional Partner Central upload bucket")
+    parser.add_argument("--upload-bucket", default="", help="where the agent reads files from")
     parser.add_argument("--output", default="deals.html", help="where overview writes its page")
     args = parser.parse_args(argv)
     try:
@@ -119,7 +121,8 @@ def _setup(args: argparse.Namespace, text: str, aws: Aws) -> int:
     print(f"{'Created' if created else 'Found'} revenue ID {revenue_id}. "
           + ("It is now in the config file." if changed != text else "The config file already has it."))
     if args.state_bucket:  # running setup by hand is the approval, so the log names who ran it
-        Store(aws.s3(), args.state_bucket, os.environ["GITHUB_REPOSITORY"], "setup", args.workspace).log(
+        Store(aws.s3(), args.state_bucket, os.environ["GITHUB_REPOSITORY"], "setup", args.workspace,
+              config.opportunities(text)).log(
             "revenue_id_created" if created else "revenue_id_found", os.environ.get("GITHUB_ACTOR", "unknown"),
             revenue_id=revenue_id)
     return 0
@@ -180,7 +183,7 @@ def _reply(args: argparse.Namespace, text: str, aws: Aws, github: GitHub, now: d
         return 0
     deals = [config.parse(text, name) for name in config.workspaces(text)]
     owners = {d.deal_owner.lower() for d in deals}
-    store = Store(aws.s3(), args.state_bucket, github.repository, pull)
+    store = Store(aws.s3(), args.state_bucket, github.repository, pull, deals=config.opportunities(text))
     if person.lower() not in owners:  # F16: ignored, but on the record
         store.log("ignored_reply", person, comment=event["comment"].get("id"))
         print(f"{person} is not a deal owner, so the comment was ignored.")
@@ -235,7 +238,7 @@ def _override(args: argparse.Namespace, text: str, aws: Aws, github: GitHub) -> 
     if (event.get("action") != "created" or "pull_request" not in event["issue"]
             or not re.match(r"/launchproof\s+override\b", body)):
         return 0
-    store = Store(aws.s3(), args.state_bucket, github.repository, pull) if args.state_bucket else None
+    store = Store(aws.s3(), args.state_bucket, github.repository, pull, deals=config.opportunities(text)) if args.state_bucket else None
     deals = [config.parse(text, name) for name in config.workspaces(text)]
     mine = [d for d in deals if person.lower() in {a.lower() for a in d.approvers}]
     if not mine:
@@ -324,8 +327,9 @@ class Flow:
 
     def __init__(self, args: argparse.Namespace, deal: Deal, aws: Aws, github: GitHub, pull: int, now: datetime) -> None:
         self.deal, self.aws, self.github, self.pull, self.now = deal, aws, github, pull, now
-        self.upload_bucket = args.upload_bucket
-        self.store = Store(aws.s3(), args.state_bucket, github.repository, pull, deal.workspace)
+        self.upload_bucket = args.upload_bucket or UPLOAD_BUCKET
+        self.store = Store(aws.s3(), args.state_bucket, github.repository, pull, deal.workspace,
+                           {deal.workspace: deal.opportunity_id})
         self._agent: Optional[Agent] = None
 
     @property
@@ -461,16 +465,19 @@ class Flow:
                    "It said: " + (reply.text[:600] or "nothing"))
 
     def _evidence_file(self, evidence: dict[str, Any]) -> Optional[dict[str, str]]:
-        """Keeps the evidence as a file, and links it for the agent. The message text also holds it."""
-        name = f"launchproof-{evidence['commit'][:12]}-{self.now:%Y%m%d%H%M%S}.txt"
-        link = self.store.save_evidence(name, ev.as_text(evidence))
-        if not self.upload_bucket:
-            return {"filename": name, "s3Uri": link} if "?versionId=" in link else None
-        key = f"{self.aws.account_id()}/{name}"
-        version = self.aws.s3().put_object(Bucket=self.upload_bucket, Key=key, ContentType="text/plain",
-                                           Body=ev.as_text(evidence).encode()).get("VersionId")
-        if not version:
-            raise Stop("The upload bucket did not return a version ID, which the agent needs.")
+        """Uploads the evidence for the agent, which only reads files from AWS's own bucket. The message
+        text holds the same evidence, so a failed upload doesn't stop the request."""
+        name, text = f"launchproof-{evidence['commit'][:12]}-{self.now:%Y%m%d%H%M%S}.txt", ev.as_text(evidence)
+        self.store.save_evidence(name, text)
+        try:
+            key = f"{self.aws.account_id()}/{name}"
+            version = self.aws.s3().put_object(Bucket=self.upload_bucket, Key=key, ContentType="text/plain",
+                                               Body=text.encode()).get("VersionId")
+            if not version:
+                raise RuntimeError("the upload bucket returned no version ID, which the agent needs")
+        except Exception as error:
+            print(f"launchproof: the evidence file was not uploaded, so the agent gets the text only: {error}", file=sys.stderr)
+            return None
         return {"filename": name, "s3Uri": f"s3://{self.upload_bucket}/{key}?versionId={version}"}
 
     def _aws_view(self) -> list[str]:
