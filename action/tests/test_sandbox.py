@@ -448,9 +448,12 @@ def test_template_permissions_are_narrow():
         if actions(s)[0].startswith("partnercentral"):
             assert s["Condition"]["StringEquals"] == {"partnercentral:Catalog": "Sandbox"}
     given = {a.split(":")[1] for s in approval for a in actions(s)}
-    assert given >= {"GetOpportunity", "UpdateOpportunity", "ListOpportunities", "UseSession", "GetObject", "PutObject", "ListBucket",
+    assert given >= {"GetOpportunity", "UpdateOpportunity", "UseSession", "GetObject", "PutObject", "ListBucket",
                      "CreateRevenueAttribution", "ListRevenueAttributions", "ListRevenueAttributionAllocations", "GetRevenueAttribution",
                      "StartRevenueAttributionAllocationsTask", "GetRevenueAttributionAllocationsTask"}
+    assert "ListOpportunities" not in given  # linked repositories can't list every deal
+    reader = {a.split(":")[1] for s in statements("partner-account", "OverviewRole") for a in actions(s)}
+    assert reader == {"ListOpportunities", "GetOpportunity", "GetObject", "PutObject", "ListBucket"}
     for s in statements("test-account", "PlanRole"):
         assert all(a.split(":")[1].startswith(("Get", "List")) for a in actions(s))
 

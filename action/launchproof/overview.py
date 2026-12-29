@@ -37,13 +37,21 @@ class Row:
     launched: str = "waiting"
 
 
-def run(text: str, selling: Any, deals: Any, github: Any, output: str, now: datetime) -> int:
-    from .page import render, summary
-    names, hide = config.workspaces(text), config.hidden(text)
+def record(text: str, deals: Any, github: Any, now: datetime) -> list[str]:
+    """Saves what only this repository can see: its deals and failing pull requests.
+    It reads nothing from Partner Central, so it is safe in a customer's repository."""
+    names = config.workspaces(text)
     parsed = [config.parse(text, name) for name in names]
     failing = github.failing_pulls({name: comment.marker(name) for name in names})
     for deal in parsed:
         deals.save_check(github.repository, deal, failing[deal.workspace], now.isoformat(timespec="seconds"))
+    return names
+
+
+def run(text: str, selling: Any, deals: Any, github: Any, output: str, now: datetime) -> int:
+    from .page import render, summary
+    hide = config.hidden(text)
+    names = record(text, deals, github, now)
     # A workspace taken out of this repository's config is no longer a deal here.
     known = [d for d in deals.load() if d["repository"] != github.repository or d["workspace"] in names]
 
@@ -124,7 +132,7 @@ def _row(opportunity: dict, places: list[dict], now: datetime, known: bool = Tru
         else:
             waiting.append("No deploy has confirmed the tag yet.")
         if now - datetime.fromisoformat(place["checked_at"]) > STALE:
-            waiting.append(f"{repo} was last checked on {_date(place['checked_at'])}. Run its overview workflow.")
+            waiting.append(f"{repo} was last checked on {_date(place['checked_at'])}. Run its report workflow.")
     if not places:
         waiting.append("No repository is linked to this deal. Add it to a .launchproof.toml file.")
 

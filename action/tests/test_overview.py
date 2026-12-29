@@ -182,6 +182,15 @@ def test_partner_central_outage_fails_and_says_so(job, deals):  # noqa: F811
     assert code == 1 and "couldn&#x27;t be reached" in page and 'class="covered"' not in page
 
 
+def test_report_records_failing_pull_requests_without_partner_central(job, deals):  # noqa: F811
+    deals.open, deals.pr_comments = [9], {9: failed()}
+    deals.offline = True  # listing deals would raise
+    assert job.run("report") == 0
+    saved = json.loads(job.s3.objects["launchproof-overview/o/r/default/check.json"])
+    assert saved["failing"] == [9]
+    assert not (job.dir / "deals.html").exists()
+
+
 def test_real_comments_carry_the_result_marker():
     assert comment.render_error("default", "x").startswith(failed(result="error")[0]["body"][:-4])
     assert comment.render_no_changes("default").startswith(failed(result="none")[0]["body"][:-4])

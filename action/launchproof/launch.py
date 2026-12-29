@@ -5,7 +5,8 @@ evidence  after a deploy, with the customer account's role: read live tags back
 request   with the partner account's role: ask the agent to propose Launched
 reply     on a pull request comment: approve, reject or correct the proposal,
           or record the month's revenue share
-overview  on a schedule: write one page that lists every deal
+report    on a schedule, in each linked repository: record its deals and failing pull requests
+overview  on a schedule, in the partner's own repository: write one page that lists every deal
 watch     on a schedule: report stage changes and missing revenue shares
 override  on a pull request comment: record an approver's override and repeat the check
 record    after each check: add its result to the deal's history
@@ -71,7 +72,7 @@ def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
          now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> int:
     parser = argparse.ArgumentParser(prog="launchproof.launch")
     parser.add_argument("command", choices=["setup", "evidence", "request", "reply", "overview", "watch", "override",
-                                            "record", "history"])
+                                            "record", "history", "report"])
     parser.add_argument("--config", default=".launchproof.toml")
     parser.add_argument("--workspace", default="")
     parser.add_argument("--state", default="", help="output of `terraform show -json` after the apply")
@@ -102,6 +103,10 @@ def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
             return audit.show(text, args.workspace, aws.s3(), args.state_bucket, github.repository)
         if args.command == "watch":
             return watch.run(text, aws, github, args.state_bucket, now())
+        if args.command == "report":
+            names = overview.record(text, Deals(aws.s3(), args.state_bucket), github, now())
+            print(f"Recorded {len(names)} workspace(s) for the deals overview.")
+            return 0
         if args.command == "overview":
             return overview.run(text, aws.selling(), Deals(aws.s3(), args.state_bucket), github, args.output, now())
         return _reply(args, text, aws, github, now())

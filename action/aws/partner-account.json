@@ -6,6 +6,11 @@
       "Type": "String",
       "Default": "himanshuSeaflux@152153808/launchproof-test@1510048765",
       "Description": "GitHub owner@ID/repository@ID. Leave as it is for the test repository."
+    },
+    "OverviewRepository": {
+      "Type": "String",
+      "Default": "OWNER@OWNER-ID/REPOSITORY@REPOSITORY-ID",
+      "Description": "Your own private repository for the deals overview, as GitHub owner@ID/repository@ID. Never a customer's."
     }
   },
   "Resources": {
@@ -123,7 +128,6 @@
                   "Effect": "Allow",
                   "Action": [
                     "partnercentral:GetOpportunity",
-                    "partnercentral:ListOpportunities",
                     "partnercentral:UpdateOpportunity",
                     "partnercentral:GetAwsOpportunitySummary",
                     "partnercentral:ListSolutions",
@@ -243,6 +247,93 @@
           }
         ]
       }
+    },
+    "OverviewRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "LaunchProofApprovalOverview",
+        "Description": "LaunchProof deals overview. Cannot change deals.",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": {
+                  "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+                }
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": {
+                    "Fn::Sub": "repo:${OverviewRepository}:ref:refs/heads/main"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "LaunchProofOverview",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadSandboxDeals",
+                  "Effect": "Allow",
+                  "Action": [
+                    "partnercentral:ListOpportunities",
+                    "partnercentral:GetOpportunity"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "partnercentral:Catalog": "Sandbox"
+                    }
+                  }
+                },
+                {
+                  "Sid": "OverviewRecords",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject"
+                  ],
+                  "Resource": {
+                    "Fn::Join": [
+                      "",
+                      [
+                        {
+                          "Fn::GetAtt": [
+                            "Records",
+                            "Arn"
+                          ]
+                        },
+                        "/launchproof-overview/*"
+                      ]
+                    ]
+                  }
+                },
+                {
+                  "Sid": "FindRecords",
+                  "Effect": "Allow",
+                  "Action": "s3:ListBucket",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Records",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
     }
   },
   "Outputs": {
@@ -260,6 +351,15 @@
         "Ref": "Records"
       },
       "Description": "GitHub variable LAUNCHPROOF_STATE_BUCKET"
+    },
+    "OverviewRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "OverviewRole",
+          "Arn"
+        ]
+      },
+      "Description": "GitHub variable LAUNCHPROOF_OVERVIEW_ROLE_ARN, in the overview repository only"
     }
   }
 }
