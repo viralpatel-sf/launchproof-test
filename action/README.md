@@ -126,7 +126,7 @@ The page lists all your deals, so only your own team should see it. **Never add 
 
 1. In each linked repository, copy `examples/launchproof-report.yml` to `.github/workflows/`. It records that repository's deals and failing pull requests in the records bucket, and reads nothing from Partner Central.
 2. In a private repository that only your team can open, add a `.launchproof.toml` and copy `examples/launchproof-overview.yml` to `.github/workflows/`.
-3. Give that repository its own role, and set it as the `LAUNCHPROOF_OVERVIEW_ROLE_ARN` variable. `aws/partner-account.json` creates it from the `OverviewRepository` parameter. It can list and read sandbox deals, but not change them.
+3. Let that repository use the partner role: `aws/partner-account.json` trusts the `OverviewRepository` parameter. Set `LAUNCHPROOF_PARTNER_ROLE_ARN` and `LAUNCHPROOF_STATE_BUCKET` there. The role can list deals, so linked repositories that use it could list them too.
 4. Run the workflow, then open `deals.html` from the run's artifacts. It also runs every weekday morning.
 
 To leave out old test deals, list them in the config file. The page says how many are hidden, and a deal that has a repository is always shown:

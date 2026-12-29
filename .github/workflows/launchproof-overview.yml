@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   overview:
+    # The demo's role and records bucket, written here so no variable is needed.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -19,13 +20,13 @@ jobs:
       - name: Sign in to the partner AWS account
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ vars.LAUNCHPROOF_OVERVIEW_ROLE_ARN }}
+          role-to-assume: arn:aws:iam::674113923562:role/LaunchProofDemoApproval
           aws-region: us-east-1
 
       - uses: ./action/launch
         with:
           command: overview
-          state-bucket: ${{ vars.LAUNCHPROOF_STATE_BUCKET }}
+          state-bucket: launchproof-partner-records-ichguhdv5pd4
           output: ${{ runner.temp }}/deals.html
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
