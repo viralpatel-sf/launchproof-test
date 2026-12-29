@@ -39,6 +39,7 @@ SESSION_LIFE = timedelta(hours=47)  # AWS ends sessions at 48 hours
 # The only bucket the agent accepts files from, in the Sandbox catalog too. Each account writes under its own ID.
 UPLOAD_BUCKET = "aws-partner-central-marketplace-ephemeral-writeonly-files"
 MAX_FIELDS, MAX_VALUE, MAX_TOTAL, MAX_NOTE, MAX_CONCERNS = 40, 1000, 6000, 1000, 3000
+TEXT_REQUEST = "plain text request"
 _SHARE = re.compile(r"/launchproof\s+share\s+([0-9]{1,3}(?:\.[0-9]{1,2})?)\s*%?(?:\s+([0-9]{4}-[0-9]{2}))?(?:\s+(\S+))?")
 _COMMAND = re.compile(r"/launchproof\s+(approve|reject|correct)\s+([0-9a-f]{8})(?:\s+(.*))?", re.S)
 
@@ -371,13 +372,23 @@ class Flow:
 
     def publish(self, reply: Reply, evidence: dict[str, Any], opportunity: dict[str, Any], concerns: str = "") -> None:
         """Checks the agent's proposal, stores it, then shows it to the deal owner."""
-        if not reply.approvals:
-            raise Stop("The agent did not ask for approval. It said: " + (reply.text[:600] or "nothing"))
         if len(reply.approvals) > 1:
             raise Stop("The agent proposed several changes at once, which LaunchProof does not support.")
-        proposal = reply.approvals[0]
+        if reply.approvals:
+            proposal = reply.approvals[0]
+            fields = check_proposal(proposal, self.deal.opportunity_id)
+        elif re.search(r"approv|confirm", reply.text, re.I):
+            # The agent sometimes asks in words only. Then the one change offered is the stage, and
+            # the owner's approval is sent back in words (see _approve).
+            if _version(self.opportunity()) != _version(opportunity):
+                raise Stop("The opportunity changed before anyone approved anything. Check it in Partner Central.")
+            proposal = {"toolUseId": "", "toolName": TEXT_REQUEST,
+                        "parameters": {"opportunityId": self.deal.opportunity_id, "stage": "Launched"}}
+            fields = list(_flatten(proposal["parameters"]))
+            concerns = "\n".join(part for part in (concerns, reply.text) if part)
+        else:
+            raise Stop("The agent did not ask for approval. It said: " + (reply.text[:600] or "nothing"))
         parameters = proposal.get("parameters")
-        fields = check_proposal(proposal, self.deal.opportunity_id)
         record = {
             "workspace": self.deal.workspace, "opportunity_id": self.deal.opportunity_id, "status": "pending",
             "session_id": reply.session_id, "tool_use_id": proposal["toolUseId"],
@@ -414,10 +425,12 @@ class Flow:
         if decision == "correct":
             if expired:
                 self.propose(record["evidence"], opportunity, note)
+            elif not record["tool_use_id"]:  # a request in words has nothing to override
+                self.propose(record["evidence"], opportunity, note)
             else:
                 self._correct(record, opportunity, note)
             return 0
-        if not expired:
+        if not expired and record["tool_use_id"]:  # nothing is waiting after a request in words
             self.agent.reject(record, note or "The deal owner rejected this change.")
             self._keep_session(record["session_id"])
         self.say(f"Rejected by {code(person)}. The opportunity was not changed.")
@@ -447,7 +460,13 @@ class Flow:
             print(f"launchproof: the agent session was not saved: {type(error).__name__}: {error}", file=sys.stderr)
 
     def _approve(self, record: dict[str, Any]) -> int:
-        reply = self.agent.approve(record)
+        before = self.opportunity()
+        if record["tool_use_id"]:
+            reply = self.agent.approve(record)
+        else:
+            reply = self.agent.confirm(record["session_id"], (
+                f"Approved. I am the deal owner. Change only the stage of opportunity {self.deal.opportunity_id} "
+                "to Launched. This approval covers no other change."), record["decided_by"])
         self._keep_session(record["session_id"])
         opportunity = self.opportunity()
         stage = _stage(opportunity)
@@ -455,6 +474,7 @@ class Flow:
             self.store.log("launched", record["decided_by"], code=record["code"])
             self.say(f"## 🚀 {code(self.deal.name)} is Launched\n\nApproved by {code(record['decided_by'])}. "
                      f"Partner Central confirms that {code(self.deal.opportunity_id)} is now {code(stage)}.\n\n"
+                     + _changes(before, opportunity) +
                      "**Next:** link this month's AWS usage to the deal. Reply with the share that belongs to it:\n\n"
                      "```\n/launchproof share 100\n```")
             return 0
@@ -506,6 +526,9 @@ class Flow:
                  f"@{self.deal.deal_owner}, the change was deployed and {verified} of {len(rows_ok)} resources "
                  "were confirmed to carry the tag. Nothing changes in Partner Central until you approve.", "",
                  *self._aws_view(),
+                 *(["The agent asked in plain text, so it sent no list of fields. Approving tells it to change "
+                    "only the stage. LaunchProof then reports every field that changed.", ""]
+                   if record["tool_name"] == TEXT_REQUEST else []),
                  "| Field | Now | Proposed |", "|---|---|---|", *rows, "",
                  *(["**The agent raised these points first. Read them before you approve:**", "",
                     *(f"> {code(line.replace('**', ''), MAX_VALUE)}<br>" for line in concerns[:MAX_CONCERNS].splitlines()
@@ -515,6 +538,15 @@ class Flow:
                  f"<sub>Sandbox catalog · tool {code(record['tool_name'])} · "
                  f"deployed commit {html.escape(record['evidence']['commit'][:12])}</sub>"]
         return "\n".join(lines) + "\n"
+
+
+def _changes(before: dict[str, Any], after: dict[str, Any]) -> str:
+    """Every field that differs, read from Partner Central, so an extra change can't go unseen."""
+    old, new = dict(_flatten(before)), dict(_flatten(after))
+    names = [n for n in sorted(old.keys() | new.keys()) if old.get(n) != new.get(n) and _leaf(n) != "lastmodifieddate"]
+    rows = [f"| {code(n, MAX_VALUE)} | {code(_show(old.get(n)), MAX_VALUE)} | {code(_show(new.get(n)), MAX_VALUE)} |"
+            for n in names[:MAX_FIELDS]]
+    return "\n".join(["| Changed field | Before | After |", "|---|---|---|", *rows]) + "\n\n" if rows else ""
 
 
 def launch_message(opportunity_id: str, evidence_text: str) -> str:

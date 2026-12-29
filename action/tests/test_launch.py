@@ -99,6 +99,10 @@ class World(ThreadingHTTPServer):
         assert arguments["catalog"] == "Sandbox"
         self.sent.append(arguments)
         block = arguments["content"][0]
+        if block["type"] == "text" and block["text"].startswith("Approved."):
+            self.stage, self.version = "Launched", self.version + 1
+            return {"content": [{"type": "text", "text": "Done."}], "status": "complete",
+                    "sessionId": arguments["sessionId"]}
         done = {"content": [{"type": "text", "text": "Done."}], "status": "complete",
                 "sessionId": arguments.get("sessionId", "session-1")}
         if block["type"] == "text":
@@ -340,6 +344,28 @@ def test_agent_that_does_not_ask_first_is_a_failure(job, world):
     world.on_ask = lambda: {"content": [{"type": "text", "text": "All done!"}], "status": "complete", "sessionId": "s"}
     assert job.request() == 1
     assert "did not ask for approval" in world.comments[0]
+
+
+def ask_in_words():
+    return {"content": [{"type": "text", "text": "Please reply with an explicit approval."}], "status": "complete",
+            "sessionId": "session-1"}
+
+
+def test_request_in_words_waits_for_the_owner_then_confirms(job, world):
+    world.on_ask = ask_in_words
+    assert job.request() == 0
+    assert world.stage == "Committed" and "asked in plain text" in world.comments[-1]
+    assert job.reply(f"/launchproof approve {job.code}") == 0
+    assert world.stage == "Launched" and "Changed field" in world.comments[-1]
+    assert world.sent[-1]["content"][0]["text"].startswith("Approved.") and job.decisions == []
+
+
+def test_request_in_words_can_be_rejected_without_telling_the_agent(job, world):
+    world.on_ask = ask_in_words
+    job.request()
+    asked = len(world.sent)
+    assert job.reply(f"/launchproof reject {job.code}") == 0
+    assert len(world.sent) == asked and world.stage == "Committed"
 
 
 def test_customer_account_mismatch_and_launched_deals_stop_early(job, world):
