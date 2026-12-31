@@ -58,6 +58,8 @@ The code belongs to one exact proposal. If the deal changes or the agent's 47-ho
 
 1. Copy `examples/launchproof-deploy.yml` and `examples/launchproof-approve.yml` to `.github/workflows/`, and replace `YOUR-ORG` and `COMMIT-SHA`.
 2. Create a private S3 bucket in the partner account for approval records.
+The deploy workflow also checks the plan before it applies it, and stops if the tag would be lost and no approver has overridden it. This protects AWS where GitHub can't block the merge.
+
 3. Create two AWS roles that GitHub Actions can assume through OIDC, and add these repository variables:
 
 | Variable | Value |

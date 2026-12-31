@@ -2,10 +2,13 @@ name: LaunchProof launch
 description: Reads tags back after a deploy and asks a person to approve the Partner Central update
 inputs:
   command:
-    description: setup, evidence, request, reply, overview, watch, override, record, history or report
+    description: gate, setup, evidence, request, reply, overview, watch, override, record, history or report
     required: true
   workspace:
     description: Terraform workspace, for setup, evidence, request and history
+    default: ""
+  plan:
+    description: Output of `terraform show -json` for the plan, for gate
     default: ""
   state:
     description: Output of `terraform show -json` after the apply, for evidence
@@ -40,12 +43,13 @@ runs:
         [ -d "$lib/boto3" ] || python3 -m pip install --quiet --disable-pip-version-check --target "$lib" boto3==1.44.5
         export PYTHONPATH="$LP_HOME:$lib"
         # -P stops Python from importing files out of the checkout.
-        python3 -P -m launchproof.launch "$LP_COMMAND" --workspace "$LP_WORKSPACE" --state "$LP_STATE" --evidence "$LP_EVIDENCE" --state-bucket "$LP_STATE_BUCKET" --upload-bucket "$LP_UPLOAD_BUCKET" --output "$LP_OUTPUT" --config "$LP_CONFIG"
+        python3 -P -m launchproof.launch "$LP_COMMAND" --workspace "$LP_WORKSPACE" --plan "$LP_PLAN" --state "$LP_STATE" --evidence "$LP_EVIDENCE" --state-bucket "$LP_STATE_BUCKET" --upload-bucket "$LP_UPLOAD_BUCKET" --output "$LP_OUTPUT" --config "$LP_CONFIG"
       env:
         LP_HOME: ${{ github.action_path }}/..
         GITHUB_TOKEN: ${{ inputs.github-token }}
         LP_COMMAND: ${{ inputs.command }}
         LP_WORKSPACE: ${{ inputs.workspace }}
+        LP_PLAN: ${{ inputs.plan }}
         LP_STATE: ${{ inputs.state }}
         LP_EVIDENCE: ${{ inputs.evidence }}
         LP_STATE_BUCKET: ${{ inputs.state-bucket }}

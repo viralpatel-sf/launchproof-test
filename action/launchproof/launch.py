@@ -1,6 +1,7 @@
 """Setup (F2), launch job (F13 to F18), monthly share (F20, F21) and overview (F23). Run by launch/action.yml:
 
 setup     by hand, once per deal: create its revenue ID and write it to the config file
+gate      before a deploy applies its plan: stop it if the tag would be lost
 evidence  after a deploy, with the customer account's role: read live tags back
 request   with the partner account's role: ask the agent to propose Launched
 reply     on a pull request comment: approve, reject or correct the proposal,
@@ -34,6 +35,7 @@ from .comment import code
 from .config import Deal
 from .github import GitHub, GitHubError
 from .revenue import Stop, open_month, record_share, set_up
+from .rules import BLOCKING, evaluate
 from .store import Conflict, Deals, Notes, Store
 
 SESSION_LIFE = timedelta(hours=47)  # AWS ends sessions at 48 hours
@@ -72,10 +74,12 @@ def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
          now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> int:
     parser = argparse.ArgumentParser(prog="launchproof.launch")
     parser.add_argument("command", choices=["setup", "evidence", "request", "reply", "overview", "watch", "override",
-                                            "record", "history", "report"])
+                                            "record", "history", "report",
+                                            "gate"])
     parser.add_argument("--config", default=".launchproof.toml")
     parser.add_argument("--workspace", default="")
     parser.add_argument("--state", default="", help="output of `terraform show -json` after the apply")
+    parser.add_argument("--plan", default="", help="output of `terraform show -json` for the plan, for gate")
     parser.add_argument("--evidence", default="evidence.json")
     parser.add_argument("--state-bucket", default="", help="private S3 bucket for approval records")
     parser.add_argument("--upload-bucket", default="", help="where the agent reads files from")
@@ -84,6 +88,8 @@ def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,
     try:
         with open(args.config, encoding="utf-8", newline="") as handle:  # setup keeps the line endings
             text = handle.read()
+        if args.command == "gate":  # needs no AWS access
+            return _gate(args, config.parse(text, args.workspace))
         aws = aws or real_aws()
         if args.command == "setup":
             return _setup(args, text, aws)
@@ -132,6 +138,47 @@ def _setup(args: argparse.Namespace, text: str, aws: Aws) -> int:
             "revenue_id_created" if created else "revenue_id_found", os.environ.get("GITHUB_ACTOR", "unknown"),
             revenue_id=revenue_id)
     return 0
+
+
+# --- Before the apply ---
+
+def _gate(args: argparse.Namespace, deal: Deal) -> int:
+    """Stops a deploy that would lose the tag, unless an approver overrode it. A private repository on
+    GitHub Free can't block the merge, so this is what keeps such a change out of AWS."""
+    with open(args.plan, encoding="utf-8") as handle:
+        report = evaluate(json.load(handle), deal.expected)
+    blocking = report.with_status(*BLOCKING)
+    if not blocking:
+        print("The AWS credit tag is in place, so the deploy can continue.")
+        return 0
+    github = GitHub(os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+                    os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+    pull, wanted = github.merged_pull(os.environ["GITHUB_SHA"]), override.code_for(report, deal.workspace)
+    allowed = override.find(github.comments(pull), wanted, deal.approvers) if pull else None
+    if allowed:
+        print(f"::warning::The tag is missing or wrong, but {allowed.person} allowed it: {_one_line(allowed.reason)}")
+        return 0
+    for finding in blocking:
+        print(f"::error::{_one_line(finding.address)}: {_one_line(finding.reason)}")
+    print("::error::Deploy stopped. Nothing was changed in AWS.")
+    if pull:
+        rows = [f"| {code(f.address)} | {code(f.reason, MAX_VALUE)} |" for f in blocking[:MAX_FIELDS]]
+        try:
+            github.comment(pull, "\n".join([
+                "## ⛔ Deploy stopped", "",
+                "This merge would lose the AWS credit tag, so nothing was changed in AWS.", "",
+                "| Resource | Problem |", "|---|---|", *rows, "",
+                "Put the tag back in a new pull request. To deploy without it, an approver can comment the line "
+                "below here, and then rerun the deploy job.", "",
+                f"```\n/launchproof override {wanted} why this is acceptable\n```"]))
+        except GitHubError as error:
+            print(f"launchproof: could not post the comment: {error}", file=sys.stderr)
+    return 1
+
+
+def _one_line(text: str) -> str:
+    """Safe inside a workflow command: names from Terraform can't start a new one."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
 # --- After the deploy ---
