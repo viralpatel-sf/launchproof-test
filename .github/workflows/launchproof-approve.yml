@@ -14,7 +14,8 @@ concurrency:
 
 jobs:
   reply:
-    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/launchproof') && !startsWith(github.event.comment.body, '/launchproof override')
+    # Only people with access to this repository can start this job, not any visitor who comments.
+    if: contains(fromJSON('["OWNER","COLLABORATOR"]'), github.event.comment.author_association) && github.event.issue.pull_request && startsWith(github.event.comment.body, '/launchproof') && !startsWith(github.event.comment.body, '/launchproof override')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
