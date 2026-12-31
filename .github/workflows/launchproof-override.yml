@@ -35,4 +35,5 @@ jobs:
       - uses: ./action/launch
         with:
           command: override
+          approvers: ${{ vars.LAUNCHPROOF_APPROVERS }}
           state-bucket: ${{ vars.LAUNCHPROOF_STATE_BUCKET }}

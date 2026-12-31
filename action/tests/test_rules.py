@@ -190,8 +190,75 @@ def test_indexed_module_addresses_find_their_provider():
     assert evaluate(p, EXPECTED).findings[0].status is Status.MISSING
 
 
+AWSCC = "registry.terraform.io/hashicorp/awscc"
+
+
+@pytest.mark.parametrize("tags, status", [
+    ([{"key": KEY, "value": VALUE}], Status.COVERED),
+    ({KEY: VALUE}, Status.COVERED),
+    ([], Status.MISSING),
+    ([{"key": KEY, "value": "pc:other"}], Status.CONFLICT),
+])
+def test_awscc_tags_are_checked_when_they_are_known(tags, status):
+    finding, _ = one({"tags": tags}, provider=AWSCC)
+    assert finding.status is status
+
+
+@pytest.mark.parametrize("after, unknown, status", [
+    ([{"key": "team", "value": "x"}], [{}], Status.MISSING),
+    ([{"key": "team", "value": "x"}, {"key": "a", "value": "b"}], [{}, {}], Status.MISSING),
+    ([{"key": "team"}], [{"value": True}], Status.MISSING),
+    ([{"key": KEY}], [{"value": True}], Status.UNKNOWN),
+    ([{"value": "x"}], [{"key": True}], Status.UNKNOWN),
+    (None, False, Status.MISSING),
+])
+def test_awscc_with_terraforms_real_unknown_markers(after, unknown, status):
+    finding, _ = one({"tags": after}, unknown={"tags": unknown}, provider=AWSCC)
+    assert finding.status is status
+
+
+def test_awscc_removing_the_tag_is_a_lost_tag():
+    before = {"tags": [{"key": KEY, "value": VALUE}]}
+    finding, _ = one({"tags": None}, before=before, actions=("update",), provider=AWSCC)
+    assert finding.status is Status.MISSING and finding.lost
+
+
+@pytest.mark.parametrize("expressions, status", [({}, Status.MISSING), ({"tags": {}}, Status.UNKNOWN)])
+def test_awscc_resource_that_never_sets_tags(expressions, status):
+    made = plan(change({}, unknown={"tags": True}, provider=AWSCC))
+    made["configuration"]["root_module"]["resources"][0]["expressions"] = expressions
+    assert evaluate(made, EXPECTED).findings[0].status is status
+
+
+def gaps(after, type):
+    return evaluate(plan(change(after, type=type)), EXPECTED).warnings
+
+
+def test_server_disks_without_the_tag_give_a_warning():
+    own = {KEY: VALUE}
+    warned = gaps({"tags": own, "tags_all": own}, type="aws_instance")
+    assert any("volume_tags" in w for w in warned)
+    warned = gaps({"tags": own, "tags_all": own, "volume_tags": own}, type="aws_instance")
+    assert not warned
+    warned = gaps({"tags_all": own}, type="aws_instance")  # from default_tags, which reach the disks
+    assert not warned
+
+
+def test_launch_template_and_ecs_service_gaps_give_a_warning():
+    tagged = {"tags": {KEY: VALUE}}
+    warned = gaps(tagged, type="aws_launch_template")
+    assert any("tag_specifications" in w for w in warned)
+    spec = [{"resource_type": "volume", "tags": {KEY: VALUE}}]
+    warned = gaps({**tagged, "tag_specifications": spec}, type="aws_launch_template")
+    assert not warned
+    warned = gaps({**tagged, "propagate_tags": None}, type="aws_ecs_service")
+    assert any("propagate_tags" in w for w in warned)
+    warned = gaps({**tagged, "propagate_tags": "SERVICE"}, type="aws_ecs_service")
+    assert not warned
+
+
 def test_awscc_warns_instead_of_being_silently_ignored():
-    finding, result = one({"tags": []}, provider="registry.terraform.io/hashicorp/awscc")
+    finding, result = one({"name": "no tags attribute"}, provider=AWSCC)
     assert (finding.status, result) == (Status.UNKNOWN, "warn")
 
 
@@ -286,3 +353,72 @@ def test_cli_exit_codes(tmp_path, capsys):
     broken["configuration"]["root_module"]["resources"] = [1]
     assert run(json.dumps(broken)) == 2  # a crash is not a normal failure
     assert main([str(tmp_path / "absent.json"), "--value", VALUE]) == 2
+
+
+def test_awscc_fix_advice_uses_a_list_and_no_default_tags():
+    from launchproof import comment, config, fixes
+    report = evaluate(plan(change({"tags": []}, type="awscc_sqs_queue", provider=AWSCC)), EXPECTED)
+    deal = config.parse((FIXTURES.parent.parent / "examples" / "launchproof.toml").read_text(), "default")
+    body = comment.render(report, deal, None)
+    assert "tags = [{" in body and "default_tags {" not in body
+    assert fixes.suggestions("", EXPECTED, report.with_status(Status.MISSING)) == []
+
+
+def test_awscc_tags_are_read_back_after_the_deploy():
+    from launchproof import config, evidence
+    deal = config.parse((FIXTURES.parent.parent / "examples" / "launchproof.toml").read_text(), "default")
+    key, value = deal.expected.key, deal.expected.value
+    arn = "arn:aws:sqs:us-east-1:1:q"
+
+    def resource(name, tags, **more):
+        return {"address": name, "mode": "managed", "type": "awscc_sqs_queue",
+                "provider_name": "registry.terraform.io/hashicorp/awscc", "values": {"tags": tags, **more}}
+
+    state = {"format_version": "1.0", "values": {"root_module": {"resources": [
+        resource("awscc_sqs_queue.good", [{"key": key, "value": value}], arn=arn),
+        resource("awscc_sqs_queue.bad", [{"key": "team", "value": "x"}])]}}}
+
+    class Tagging:
+        def get_resources(self, ResourceARNList):
+            return {"ResourceTagMappingList": [{"ResourceARN": arn, "Tags": [{"Key": key, "Value": value}]}]}
+
+    built = evidence.build(state, deal, "c" * 40, "now", deal.customer_account_id, lambda region: Tagging())
+    assert {r["address"]: r["result"] for r in built["resources"]} == {
+        "awscc_sqs_queue.good": evidence.VERIFIED, "awscc_sqs_queue.bad": evidence.MISSING}
+
+
+@pytest.mark.parametrize("extra", [{}, {"count_expression": {"constant_value": 1}}])
+def test_awscc_resource_with_an_empty_block_is_blocked(extra):
+    made = plan(change({}, unknown={"tags": True}, provider=AWSCC))
+    made["configuration"]["root_module"]["resources"][0].update(extra)  # Terraform omits empty "expressions"
+    assert evaluate(made, EXPECTED).findings[0].status is Status.MISSING
+
+
+@pytest.mark.parametrize("passed_on, status", [(True, Status.COVERED), (False, Status.MISSING)])
+def test_awscc_auto_scaling_group_must_pass_the_tag_on(passed_on, status):
+    tags = [{"key": KEY, "value": VALUE, "propagate_at_launch": passed_on}]
+    finding, _ = one({"tags": tags}, type="awscc_autoscaling_auto_scaling_group", provider=AWSCC)
+    assert finding.status is status
+
+
+def test_awscc_conflict_shows_the_value_found():
+    finding, _ = one({"tags": [{"key": KEY, "value": "pc:other"}]}, sensitive={"tags": [{}]}, provider=AWSCC)
+    assert finding.actual == "pc:other"
+
+
+def test_an_at_sign_in_the_approvers_variable_is_accepted(monkeypatch):
+    from launchproof import config
+    monkeypatch.setenv("LP_APPROVERS", "@Octocat")
+    assert config.trusted("octocat") and not config.trusted("someone")
+
+
+def test_long_errors_are_not_cut_short():
+    from launchproof import comment
+    assert "last-problem" in comment.render_error("default", "x" * 400 + " last-problem")
+
+
+def test_emptying_a_field_is_pointed_out():
+    from launchproof.proposal import other_changes
+    opportunity = {"Project": {"Title": "Deal"}, "LifeCycle": {"Stage": "Committed"}}
+    assert other_changes([("project.title", "")], opportunity)
+    assert not other_changes([("project.other", None)], opportunity)

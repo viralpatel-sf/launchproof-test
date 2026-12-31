@@ -213,6 +213,27 @@ def test_new_config_is_used_with_a_warning(api, tmp_path):
     assert "config file is new" in api.issue[0]["body"]
 
 
+NOT_SET_UP = CONFIG.replace('revenue_id = "ra-abc123def4567"\n', "")
+
+
+@pytest.mark.parametrize("before, after", [(None, NOT_SET_UP), (NOT_SET_UP, CONFIG)])
+def test_setting_up_a_deal_does_not_turn_the_check_red(api, tmp_path, before, after):
+    assert NOT_SET_UP != CONFIG
+    repo = Repo(tmp_path / "repo")
+    base = repo.commit({"main.tf": PROVIDER, **({".launchproof.toml": before} if before else {})})
+    head = repo.commit({".launchproof.toml": after})
+    done = run(repo, api, tmp_path, base, head, "missing")
+    assert done.returncode == 0, done.stderr
+    assert "Setting up the deal" in api.issue[0]["body"]
+
+
+def test_setup_with_a_terraform_change_is_still_checked(api, tmp_path):
+    repo = Repo(tmp_path / "repo")
+    base = repo.commit({"main.tf": PROVIDER, ".launchproof.toml": NOT_SET_UP})
+    head = repo.commit({".launchproof.toml": CONFIG, "main.tf": PROVIDER.replace(TAG_LINE, "")})
+    assert run(repo, api, tmp_path, base, head, "removed").returncode == 2
+
+
 def test_conflict_gets_no_suggestion(removed, api, tmp_path):
     repo, base, head = removed
     plan = json.loads((FIXTURES / "conflict.json").read_text())

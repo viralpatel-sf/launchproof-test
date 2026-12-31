@@ -69,8 +69,8 @@ def _for_new_resources(hunks: list[tuple[str, list[Line]]], expected: ExpectedTa
                        missing: Iterable[Finding]) -> list[Suggestion]:
     # "module.a.aws_sqs_queue.q[0]" is written as resource "aws_sqs_queue" "q".
     missing = list(missing)
-    if any(f.type == "aws_autoscaling_group" for f in missing):
-        return []  # those need a tag block of their own
+    if any(f.type == "aws_autoscaling_group" or f.type.startswith("awscc_") for f in missing):
+        return []  # those write their tags differently
     wanted = {tuple(re.sub(r"\[[^\]]*\]$", "", f.address).split(".")[-2:]) for f in missing}
     tag = f"{_quote(expected.key)} = {_quote(expected.value)}"
     found: dict[tuple[str, ...], list[Suggestion]] = {}

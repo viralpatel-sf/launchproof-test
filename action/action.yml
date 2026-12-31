@@ -22,6 +22,9 @@ inputs:
   explain-model:
     description: Optional Claude model ID on Amazon Bedrock, to explain a failure in plain words. It never affects the result
     default: ""
+  approvers:
+    description: Optional GitHub usernames, comma separated. If set, only they can approve, share or override
+    default: ""
   github-token:
     description: Token with pull-requests write access
     default: ${{ github.token }}
@@ -34,8 +37,8 @@ runs:
         lib="$RUNNER_TEMP/launchproof-pr-lib"
         packages=()
         if [ "$LP_NO_CHANGES" != true ]; then
-          if [ "$LP_PARTNER_CENTRAL" = true ]; then packages+=(boto3==1.44.5); fi
-          if [ -n "$LP_EXPLAIN_MODEL" ]; then packages+=('anthropic[bedrock]==2.25.0'); fi
+          if [ "$LP_PARTNER_CENTRAL" = true ] || [ -n "$LP_EXPLAIN_MODEL" ]; then packages+=(-r "$LP_HOME/requirements.txt"); fi
+          if [ -n "$LP_EXPLAIN_MODEL" ]; then packages+=(-r "$LP_HOME/requirements-explain.txt"); fi
         fi
         if [ "${#packages[@]}" -gt 0 ]; then
           python3 -P -m pip install --quiet --disable-pip-version-check --target "$lib" "${packages[@]}" ||
@@ -48,6 +51,7 @@ runs:
         LP_PARTNER_CENTRAL: ${{ inputs.partner-central }}
         LP_EXPLAIN_MODEL: ${{ inputs.explain-model }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
+        LP_APPROVERS: ${{ inputs.approvers }}
         LP_PLAN: ${{ inputs.plan }}
         LP_NO_CHANGES: ${{ inputs.no-changes }}
         LP_WORKSPACE: ${{ inputs.workspace }}

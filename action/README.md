@@ -5,9 +5,9 @@ Blocks a pull request when its Terraform change would lose the AWS attribution t
 ## Set up the pull request check
 
 1. Copy `examples/launchproof.toml` to `.launchproof.toml` in the root of your Terraform repository and fill in the deal.
-2. Copy `examples/launchproof.yml` to `.github/workflows/launchproof.yml`. Replace `YOUR-ORG/launchproof@COMMIT-SHA` and set the Terraform folder and workspace.
+2. Copy `examples/launchproof.yml` to `.github/workflows/launchproof.yml`. Replace `YOUR-ORG` and `COMMIT-SHA` (and `launchproof-test`, if you renamed the tool repository), and set the Terraform folder and workspace.
 3. Add a repository variable, `LAUNCHPROOF_PLAN_ROLE_ARN`, with a **read-only** AWS role that GitHub Actions can assume through OIDC.
-4. Open a pull request to see the check run. Then make **LaunchProof** a required status check on the main branch. Until you do, it reports problems but does not block merges.
+4. Open a pull request to see the check run. Then make **LaunchProof** a required status check on the main branch. Until you do, it reports problems but does not block merges. A private repository on GitHub Free can't require a check, so there a red pull request can still be merged.
 5. Require code-owner review for `.launchproof.toml` and `.github/workflows/`, because a pull request can edit its own workflow.
 
 The check always uses the config file from the base branch, so a pull request cannot change the tag it is tested against. Pull requests from forks stay blocked, because they get no AWS credentials.
@@ -58,7 +58,7 @@ The code belongs to one exact proposal. If the deal changes or the agent's 47-ho
 
 1. Copy `examples/launchproof-deploy.yml` and `examples/launchproof-approve.yml` to `.github/workflows/`, and replace `YOUR-ORG` and `COMMIT-SHA`.
 2. Create a private S3 bucket in the partner account for approval records.
-The deploy workflow also checks the plan before it applies it, and stops if the tag would be lost and no approver has overridden it. This protects AWS where GitHub can't block the merge.
+The deploy workflow also checks the plan before it applies it, and stops if the tag would be lost and no approver has overridden it. Change `.launchproof.toml` in its own pull request: the deploy check ignores a version that was merged together with Terraform changes. This protects AWS where GitHub can't block the merge.
 
 3. Create two AWS roles that GitHub Actions can assume through OIDC, and add these repository variables:
 
@@ -69,6 +69,10 @@ The deploy workflow also checks the plan before it applies it, and stops if the 
 | `LAUNCHPROOF_STATE_BUCKET` | Name of the records bucket |
 
 `aws/partner-account.json` is a CloudFormation template that creates the partner role and the records bucket. The role also needs `partnercentral:UseSession` to talk to the agent, which the template includes.
+
+**One role for each client.** `aws/partner-account.json` makes one role that can reach every sandbox deal and record, which is meant for your own test repository. For a client's repository, create a stack from `aws/client-role.json` instead. It reaches only the deals you list and that repository's records. Revenue IDs can still be listed by name, and new ones created, across the account.
+
+**Limit who can approve.** Anyone who can change `.launchproof.toml` on the main branch can name a new deal owner. Set the repository variable `LAUNCHPROOF_APPROVERS` to a comma-separated list of usernames, and only they can approve, record a share or override, whatever the file says. Someone who can edit the workflows on the main branch can still remove this, so give write access only to people you trust.
 
 Limit the partner role's trust policy to workflows on the main branch, so that a pull request cannot use it. The evidence is uploaded as a text file to AWS's own bucket, `aws-partner-central-marketplace-ephemeral-writeonly-files`, because the agent refuses files from anywhere else. The partner role can only write under its own account ID there. A copy stays in the records bucket, and the message holds the same text in case the file can't be used.
 
@@ -142,6 +146,14 @@ The page holds deal and customer names, so keep these repositories private when 
 
 ## Check a plan by hand
 
+To try the rules without AWS or GitHub, run this in the `action` folder. It uses a saved plan with the tag removed, so it fails:
+
+```bash
+python3 -m launchproof --value ra-abc123def4567 < tests/fixtures/removed.json
+```
+
+To check your own plan:
+
 ```bash
 terraform plan -out=plan.bin
 terraform show -json plan.bin | python3 -m launchproof --value ra-abc123def4567
@@ -159,15 +171,29 @@ Use `--key` for a different tag key and `--json` for the full report. Exit codes
 
 Plan files can contain secrets. Do not upload them or commit real ones.
 
-## Not covered yet
+## Limits
 
-- `awscc` provider resources (reported as a warning)
-- Tags passed on to other resources, such as launch template `tag_specifications`, instance volumes and ECS `propagate_tags`
+- Only the `hashicorp/aws` and `hashicorp/awscc` providers are checked.
+- A tag value that is known only after deploy gives a warning. The live tags are read back after the deploy.
+- The check runs when Terraform files, the lock file or `.launchproof.toml` change. If other files feed your Terraform, add them to the workflow's file list.
+- When the Partner Central agent asks for approval in plain words, the fields it will change can't be listed first. LaunchProof lists them after.
+
+## Disks, ECS tasks and awscc
+
+AWS creates some things from your resources. LaunchProof warns, without blocking, when:
+
+- a server has the tag but its disks may not (add it to `volume_tags`)
+- a launch template has no `tag_specifications` for its disks
+- an ECS service doesn't set `propagate_tags`
+
+`awscc` resources are blocked when the plan shows the tag is missing or wrong. They have no default tags, so tag each one. A warning appears only when the plan can't show it, for example a value known after deploy, or a resource that names its tags differently. After the deploy, their live tags are read back like other resources.
 
 ## Tests
 
+Run these in the `action` folder:
+
 ```bash
-python3 -m pip install pytest boto3 'anthropic[bedrock]'
+python3 -m pip install pytest -r requirements.txt -r requirements-explain.txt
 python3 -m pytest
 ```
 
@@ -186,11 +212,14 @@ python3 -m pytest
 
 Runs the whole flow for real: a pull request, a deploy into a test AWS account, a live tag check, approval and a revenue share. The deal is invented and lives in the Partner Central sandbox.
 
+If your repository is not the one named in the two stack templates, change their repository parameter when you create each stack.
+
 1. In the test account, create a CloudFormation stack from [aws/test-account.json](aws/test-account.json). It makes a read-only role for pull requests, a deploy role that can only manage queues named `launchproof-test-*`, and a bucket for Terraform state. Choose `no` for `CreateGitHubProvider` if the account already has GitHub as an identity provider.
 2. In the partner account, create a stack from [aws/partner-account.json](aws/partner-account.json). It makes the approval role (Sandbox catalog only) and the records bucket. The account must already have GitHub as an identity provider.
 3. Save each stack's outputs as GitHub repository variables. The output descriptions give the variable names.
-4. Run the **Sandbox test** workflow with `create launch test deal`, then put the deal ID and the test account's ID in `.launchproof.toml`.
-5. Run the **LaunchProof setup** workflow to create the revenue ID, and merge the change it makes.
-6. Merge a pull request that adds [the test queue](examples/launch-test/main.tf) with that revenue ID, then reply to LaunchProof's comments on it.
+4. Run the **Sandbox test** workflow with `create launch test deal`.
+5. In `.launchproof.toml`, set `opportunity_id` to that deal, `customer_account_id` to the test account's ID and `deal_owner` to your GitHub username. Delete the `revenue_id` line, then merge this change.
+6. Run the **LaunchProof setup** workflow to create the revenue ID, and merge the change it makes.
+7. Open a pull request that sets the `aws-apn-id` tag to that revenue ID. In this repository it is in `infra/main.tf`. In another one, use [the test queue](examples/launch-test/main.tf). Merge it, then reply to LaunchProof's comments.
 
 Both stacks keep nothing expensive running. Empty the buckets before you delete the stacks.

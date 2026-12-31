@@ -1,6 +1,7 @@
 """Reads .launchproof.toml, which links Terraform workspaces to deals (F1)."""
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from dataclasses import dataclass
@@ -33,6 +34,13 @@ class Deal:
     approvers: tuple[str, ...] = ()  # who may override a failed check (F12)
 
 
+def trusted(person: str) -> bool:
+    """The LAUNCHPROOF_APPROVERS repository variable, if set, also limits who may approve, record a share
+    or override. Changing the config file alone then gives nobody that right."""
+    names = os.environ.get("LP_APPROVERS", "").replace(",", " ").replace("@", " ").lower().split()
+    return not names or person.lower() in names
+
+
 def workspaces(text: str) -> list[str]:
     try:
         found = tomllib.loads(text).get("workspaces")
@@ -61,7 +69,32 @@ def hidden(text: str) -> set[str]:
     return set(found)
 
 
-def parse(text: str, workspace: str) -> Deal:
+def adds_revenue_id(base: str | None, head: str, workspace: str) -> bool:
+    """True for a change that only sets up a deal that has no revenue ID yet: it adds the workspace,
+    or adds the ID that setup made. Nothing else in the file may differ."""
+    try:
+        old = tomllib.loads(base or "")
+        new = tomllib.loads(head)
+        entry = new["workspaces"][workspace]
+        before = old.get("workspaces", {}).get(workspace)
+        if "revenue_id" not in entry:  # not set up yet
+            parse(head, workspace, need_revenue_id=False)
+        else:
+            parse(head, workspace)
+            if before is None or "revenue_id" in before:
+                return False
+        if base is None:
+            return "revenue_id" not in entry
+        if before is None:
+            del new["workspaces"][workspace]
+        else:
+            entry.pop("revenue_id", None)
+        return new == old
+    except (tomllib.TOMLDecodeError, ConfigError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def parse(text: str, workspace: str, need_revenue_id: bool = True) -> Deal:
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
@@ -73,6 +106,8 @@ def parse(text: str, workspace: str) -> Deal:
     if not isinstance(entry, dict):
         raise ConfigError(f"workspace {workspace!r} is not in the config file")
 
+    if not need_revenue_id and "revenue_id" not in entry:
+        entry = {**entry, "revenue_id": "ra-0000000000000"}
     problems = []
     for field, (pattern, hint) in _REQUIRED.items():
         value = entry.get(field)

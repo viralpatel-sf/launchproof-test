@@ -1,5 +1,8 @@
 name: LaunchProof
-on: pull_request
+on:
+  pull_request:
+    # edited: a change of the target branch must repeat the check
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -80,10 +83,12 @@ jobs:
           mask-aws-account-id: true
 
       # Always runs, so that a comment from an earlier commit never goes stale.
-      - uses: YOUR-ORG/launchproof@COMMIT-SHA
+      - uses: YOUR-ORG/launchproof-test/action@COMMIT-SHA
+        if: ${{ !cancelled() && steps.changes.outcome == 'success' }}
         with:
           no-changes: ${{ steps.changes.outputs.found != 'true' }}
           plan: ${{ runner.temp }}/plan.json
           workspace: ${{ env.TF_WORKSPACE }}
+          approvers: ${{ vars.LAUNCHPROOF_APPROVERS }}
           partner-central: ${{ vars.LAUNCHPROOF_READ_ROLE_ARN != '' }}
           explain-model: ${{ steps.partner.outcome == 'success' && vars.LAUNCHPROOF_EXPLAIN_MODEL || '' }}

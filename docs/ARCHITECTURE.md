@@ -14,6 +14,7 @@ flowchart LR
     DEP[Deploy]
     CMD[PR comment commands: approve, reject, correct, share, override]
     OPS[Setup, record, history, overview, watch]
+    OIDC[GitHub OIDC: short-lived AWS sign-in]
   end
 
   subgraph CUST[Customer AWS account]
@@ -29,14 +30,23 @@ flowchart LR
     REC[(S3 records bucket)]
     BR[Amazon Bedrock, optional]
     EB[Amazon EventBridge]
+    SEC[(Secrets Manager: GitHub token)]
   end
+
+  UP[(AWS upload bucket for the agent)]
 
   ENG -- opens PR --> PR
   OWNER -- comments --> CMD
   PR -- terraform plan --> STATE
   PR -- read deal and estimated spend --> SELL
   PR -. explain a failed check .-> BR
+  DEP -- check the tag before applying --> DEP
   DEP -- terraform apply --> RES
+  OIDC -- assume a role --> CUST
+  OIDC -- assume a role --> PART
+  DEP -- evidence file --> UP
+  UP --> MCP
+  SEC --> EB
   DEP -- confirm live tags --> TAG
   DEP -- evidence, propose Launched --> MCP
   CMD -- owner's decision --> MCP
@@ -61,7 +71,10 @@ flowchart TD
   C -- Engineer applies the fix --> B
   C -- "👤 Approver overrides with a reason" --> D
   B -- Yes --> D[👤 Merge]
-  D --> E[Deploy]
+  D --> T{Tag still in the plan?}
+  T -- No --> U[Deploy stopped, nothing changed]
+  U -- "👤 Approver overrides, then reruns" --> E
+  T -- Yes --> E[Deploy]
   E --> F{Live tags confirmed?}
   F -- No --> G[Stop and report]
   F -- Yes --> H[Agent proposes moving the deal to Launched]

@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # the tag check reads earlier versions of the config file
 
       - name: Sign in to the customer's AWS account
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
@@ -47,9 +48,10 @@ jobs:
 
       # Stops here if the tag would be lost, even if the pull request was merged anyway.
       - name: Check the tag before deploying
-        uses: YOUR-ORG/launchproof/launch@COMMIT-SHA
+        uses: YOUR-ORG/launchproof-test/action/launch@COMMIT-SHA
         with:
           command: gate
+          approvers: ${{ vars.LAUNCHPROOF_APPROVERS }}
           workspace: ${{ env.TF_WORKSPACE }}
           plan: ${{ runner.temp }}/plan.json
 
@@ -60,7 +62,7 @@ jobs:
           terraform show -json > "$RUNNER_TEMP/state.json"
 
       - name: Read the live tags back
-        uses: YOUR-ORG/launchproof/launch@COMMIT-SHA
+        uses: YOUR-ORG/launchproof-test/action/launch@COMMIT-SHA
         with:
           command: evidence
           workspace: ${{ env.TF_WORKSPACE }}
@@ -73,7 +75,7 @@ jobs:
           aws-region: us-east-1
 
       - name: Ask for approval
-        uses: YOUR-ORG/launchproof/launch@COMMIT-SHA
+        uses: YOUR-ORG/launchproof-test/action/launch@COMMIT-SHA
         with:
           command: request
           workspace: ${{ env.TF_WORKSPACE }}

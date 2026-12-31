@@ -17,7 +17,9 @@ def spend_at_risk(costs: Any, addresses: Iterable[str]) -> Spend:
         raise ValueError("the cost file is not Infracost breakdown JSON")
     prices: dict[str, Decimal] = {}
     for project in costs["projects"]:
-        for resource in ((project or {}).get("breakdown") or {}).get("resources") or []:
+        if not isinstance(project, dict) or not isinstance(project.get("breakdown") or {}, dict):
+            raise ValueError("the cost file is not Infracost breakdown JSON")
+        for resource in (project.get("breakdown") or {}).get("resources") or []:
             try:
                 price = Decimal(resource["monthlyCost"])
             except (KeyError, TypeError, InvalidOperation):

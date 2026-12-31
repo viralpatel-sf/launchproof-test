@@ -1,0 +1,262 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "A LaunchProof role for one client's repository. It reaches only that client's deals and records.",
+  "Parameters": {
+    "Repository": {
+      "Type": "String",
+      "AllowedPattern": "[^*?]+@[0-9]+/[^*?]+@[0-9]+",
+      "Description": "The client's repository as GitHub owner@ID/repository@ID"
+    },
+    "Client": {
+      "Type": "String",
+      "AllowedPattern": "[A-Za-z0-9-]+/[A-Za-z0-9._-]+",
+      "Description": "The same repository as owner/repository, without the IDs"
+    },
+    "Opportunities": {
+      "Type": "CommaDelimitedList",
+      "AllowedPattern": "O[0-9]{1,19}",
+      "Description": "This client's opportunity IDs, comma separated"
+    },
+    "RevenueIds": {
+      "Type": "CommaDelimitedList",
+      "Default": "*",
+      "Description": "This client's revenue IDs. Leave * until setup has created them, then update the stack"
+    },
+    "RecordsBucket": {
+      "Type": "String",
+      "Description": "The records bucket from partner-account.json"
+    },
+    "Environment": {
+      "Type": "String",
+      "Default": "",
+      "Description": "The GitHub environment the deploy job names, if any"
+    }
+  },
+  "Conditions": {
+    "HasEnvironment": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "Environment"
+            },
+            ""
+          ]
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "ClientRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": {
+                  "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+                }
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": [
+                    {
+                      "Fn::Sub": "repo:${Repository}:ref:refs/heads/main"
+                    },
+                    {
+                      "Fn::If": [
+                        "HasEnvironment",
+                        {
+                          "Fn::Sub": "repo:${Repository}:environment:${Environment}"
+                        },
+                        {
+                          "Ref": "AWS::NoValue"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "LaunchProofClient",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "OwnDeals",
+                  "Effect": "Allow",
+                  "Action": [
+                    "partnercentral:GetOpportunity",
+                    "partnercentral:UpdateOpportunity",
+                    "partnercentral:GetAwsOpportunitySummary"
+                  ],
+                  "Resource": {
+                    "Fn::Split": [
+                      ",",
+                      {
+                        "Fn::Join": [
+                          "",
+                          [
+                            "arn:aws:partnercentral:*:*:catalog/Sandbox/opportunity/",
+                            {
+                              "Fn::Join": [
+                                ",arn:aws:partnercentral:*:*:catalog/Sandbox/opportunity/",
+                                {
+                                  "Ref": "Opportunities"
+                                }
+                              ]
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "partnercentral:Catalog": "Sandbox"
+                    }
+                  }
+                },
+                {
+                  "Sid": "OwnRevenueIds",
+                  "Effect": "Allow",
+                  "Action": [
+                    "partnercentral:GetRevenueAttribution",
+                    "partnercentral:ListRevenueAttributionAllocations",
+                    "partnercentral:StartRevenueAttributionAllocationsTask",
+                    "partnercentral:GetRevenueAttributionAllocationsTask"
+                  ],
+                  "Resource": {
+                    "Fn::Split": [
+                      ",",
+                      {
+                        "Fn::Join": [
+                          "",
+                          [
+                            "arn:aws:partnercentral:*:*:catalog/Sandbox/revenue-attribution/",
+                            {
+                              "Fn::Join": [
+                                ",arn:aws:partnercentral:*:*:catalog/Sandbox/revenue-attribution/",
+                                {
+                                  "Ref": "RevenueIds"
+                                }
+                              ]
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "partnercentral:Catalog": "Sandbox"
+                    }
+                  }
+                },
+                {
+                  "Sid": "NoSingleDeal",
+                  "Effect": "Allow",
+                  "Action": [
+                    "partnercentral:ListSolutions",
+                    "partnercentral:CreateRevenueAttribution",
+                    "partnercentral:ListRevenueAttributions"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "partnercentral:Catalog": "Sandbox"
+                    }
+                  }
+                },
+                {
+                  "Sid": "AgentSessions",
+                  "Effect": "Allow",
+                  "Action": "partnercentral:UseSession",
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "partnercentral:Catalog": "Sandbox"
+                    },
+                    "Bool": {
+                      "aws:IsMcpServiceAction": "true"
+                    }
+                  }
+                },
+                {
+                  "Sid": "OwnRecords",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${RecordsBucket}/launchproof/${Client}/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${RecordsBucket}/launchproof-overview/${Client}/*"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:s3:::${RecordsBucket}/launchproof-watch/${Client}/*"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "FindOwnRecords",
+                  "Effect": "Allow",
+                  "Action": "s3:ListBucket",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${RecordsBucket}"
+                  },
+                  "Condition": {
+                    "StringLike": {
+                      "s3:prefix": [
+                        {
+                          "Fn::Sub": "launchproof/${Client}/*"
+                        },
+                        {
+                          "Fn::Sub": "launchproof-overview/${Client}/*"
+                        },
+                        {
+                          "Fn::Sub": "launchproof-watch/${Client}/*"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Sid": "SendEvidence",
+                  "Effect": "Allow",
+                  "Action": "s3:PutObject",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::aws-partner-central-marketplace-ephemeral-writeonly-files/${AWS::AccountId}/*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "RoleArn": {
+      "Description": "Set as LAUNCHPROOF_PARTNER_ROLE_ARN in the client's repository",
+      "Value": {
+        "Fn::GetAtt": [
+          "ClientRole",
+          "Arn"
+        ]
+      }
+    }
+  }
+}

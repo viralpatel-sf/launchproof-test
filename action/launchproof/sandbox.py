@@ -22,7 +22,8 @@ from typing import Any, Callable, Optional
 
 from .agent import CATALOG, Agent, AgentError
 from .config import ConfigError, Deal
-from .launch import _flatten, _show, _stage, ask_for_launch, check_proposal, launch_message, other_changes
+from .flow import ask_for_launch
+from .proposal import _flatten, _show, _stage, check_proposal, launch_message, other_changes
 from .lookup import look_up
 from .revenue import Stop, open_month, record_share, set_up
 from .rules import ExpectedTag

@@ -1,5 +1,8 @@
 name: LaunchProof
-on: pull_request
+on:
+  pull_request:
+    # edited: a change of the target branch must repeat the check
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -84,16 +87,20 @@ jobs:
           mask-aws-account-id: true
 
       # The check's own code comes from the base branch, not the pull request.
+      # Both steps also run after a failed plan, so that an old green comment can't stay.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() && steps.changes.outcome == 'success' }}
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: .launchproof-base
           persist-credentials: false
 
       - uses: ./.launchproof-base/action
+        if: ${{ !cancelled() && steps.changes.outcome == 'success' }}
         with:
           no-changes: ${{ steps.changes.outputs.found != 'true' }}
           plan: ${{ runner.temp }}/plan.json
           workspace: ${{ env.TF_WORKSPACE }}
+          approvers: ${{ vars.LAUNCHPROOF_APPROVERS }}
           partner-central: ${{ vars.LAUNCHPROOF_READ_ROLE_ARN != '' }}
           explain-model: ${{ steps.partner.outcome == 'success' && vars.LAUNCHPROOF_EXPLAIN_MODEL || '' }}

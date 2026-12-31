@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # the tag check reads earlier versions of the config file
 
       - name: Sign in to the customer's AWS account
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
@@ -53,6 +54,7 @@ jobs:
         uses: ./action/launch
         with:
           command: gate
+          approvers: ${{ vars.LAUNCHPROOF_APPROVERS }}
           workspace: ${{ env.TF_WORKSPACE }}
           plan: ${{ runner.temp }}/plan.json
 

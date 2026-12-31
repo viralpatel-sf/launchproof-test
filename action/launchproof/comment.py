@@ -5,6 +5,7 @@ import hashlib
 import html
 from typing import Optional
 
+from . import config
 from .config import Deal
 from .costs import Spend
 from .lookup import Lookup
@@ -15,6 +16,7 @@ from .rules import BLOCKING, Finding, Report, Status
 # Together these keep the worst case under GitHub's 65,536 character limit.
 MAX_ROWS = 25
 MAX_TEXT = 120
+MAX_ERROR = 1500
 
 
 def marker(workspace: str) -> str:
@@ -101,12 +103,18 @@ def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 
 
 def render_error(workspace: str, message: str) -> str:
     return (f"{marker(workspace)}\n{result_marker('error')}\n## ❌ The AWS credit tag could not be checked\n\n"
-            f"{code(message)}\n\nThe merge stays blocked until this is fixed.\n")
+            f"{code(message, MAX_ERROR)}\n\nThe merge stays blocked until this is fixed.\n")
 
 
 def render_no_changes(workspace: str) -> str:
     return (f"{marker(workspace)}\n{result_marker('none')}\n## ✅ No Terraform changes to check\n\n"
             "This pull request no longer changes any Terraform, so the earlier result does not apply.\n")
+
+
+def render_setup(workspace: str) -> str:
+    return (f"{marker(workspace)}\n{result_marker('none')}\n## ✅ Setting up the deal\n\n"
+            "This pull request only sets up the config file and changes no Terraform, so there is no tag "
+            "to check yet. The check starts once the revenue ID is merged.\n")
 
 
 def _problem(finding: Finding) -> str:
@@ -137,13 +145,19 @@ def _how_to_fix(report: Report, suggested: int) -> list[str]:
             lines += ["Commit the suggestion LaunchProof left on the pull request. The check then runs again.",
                       "", "If you prefer to edit it yourself:", ""]
         key, value = _hcl(report.expected.key), _hcl(report.expected.value)
-        if any(f.type != "aws_autoscaling_group" for f in missing):
+        awscc = [f for f in missing if f.type.startswith("awscc_")]
+        if any(f.type != "aws_autoscaling_group" and f not in awscc for f in missing):
             lines += ["Add this inside the `aws` provider block, or add the tag to each resource:", "",
                       "```hcl", "default_tags {", "  tags = {", f"    {key} = {value}", "  }", "}", "```"]
         if any(f.type == "aws_autoscaling_group" for f in missing):
             lines += ["", "Add this to each Auto Scaling group:", "",
                       "```hcl", "tag {", f"  key                 = {key}", f"  value               = {value}",
                       "  propagate_at_launch = true", "}", "```"]
+        if awscc:
+            lines += ["", "`awscc` resources have no default tags. Add the tag to each one. Most use a list:", "",
+                      "```hcl", "tags = [{", f"  key   = {key}", f"  value = {value}",
+                      *(["  propagate_at_launch = true"] if any(f.type.endswith("auto_scaling_group") for f in awscc) else []),
+                      "}]", "```"]
     if report.with_status(Status.CONFLICT):
         lines += ["", "Resources with a different value are never changed automatically. "
                       "Ask the deal owner which value to keep."]
@@ -151,7 +165,8 @@ def _how_to_fix(report: Report, suggested: int) -> list[str]:
 
 
 def _how_to_override(deal: Deal, override_code: str) -> list[str]:
-    names = ", ".join(code(name) for name in deal.approvers)
+    names = (", ".join(code(name) for name in deal.approvers if config.trusted(name))
+             or "nobody. Check the LAUNCHPROOF&#95;APPROVERS variable")
     return ["", "<details><summary>Need to merge without the tag?</summary>", "",
             f"One of these people can allow it by commenting with a reason: {names}", "",
             f"```\n/launchproof override {override_code} why this is acceptable\n```", "", "</details>"]

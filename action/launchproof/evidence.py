@@ -77,9 +77,18 @@ def _taggable(state: dict, key: str) -> Iterator[dict[str, Any]]:
 
     for res in walk((state.get("values") or {}).get("root_module") or {}):
         values = res.get("values") or {}
-        if res.get("mode") != "managed" or not str(res.get("provider_name", "")).endswith("hashicorp/aws"):
+        provider = str(res.get("provider_name", ""))
+        if res.get("mode") != "managed" or not provider.endswith(("hashicorp/aws", "hashicorp/awscc")):
             continue
-        if res.get("type") == "aws_autoscaling_group":
+        if provider.endswith("hashicorp/awscc"):
+            tags = values.get("tags")
+            if "tags" not in values or not isinstance(tags, (list, dict, type(None))):
+                continue  # no tags attribute that can be read
+            if isinstance(tags, list):
+                planned = next((t.get("value") for t in tags if isinstance(t, dict) and t.get("key") == key), None)
+            else:
+                planned = (tags or {}).get(key)
+        elif res.get("type") == "aws_autoscaling_group":
             planned = next((t.get("value") for t in values.get("tag") or [] if t.get("key") == key), None)
         elif "tags_all" in values:
             planned = (values["tags_all"] or {}).get(key)

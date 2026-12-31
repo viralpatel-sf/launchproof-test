@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Iterator
 
+from . import parallel
 from .fixes import Suggestion
 
 SUGGESTION_MARKER = "<!-- launchproof:suggestion -->"
@@ -38,6 +39,11 @@ class GitHub:
         merged = [p["number"] for p in self._pages(f"/commits/{commit}/pulls") if p.get("merged_at")]
         return max(merged, default=None)
 
+    def files(self, pull: int) -> list[str]:
+        """The paths a pull request changes."""
+        return [name for f in self._pages(f"/pulls/{pull}/files")
+                for name in (f["filename"], f.get("previous_filename")) if name]
+
     def failing_pulls(self, markers: dict[str, str]) -> dict[str, list[int]]:
         """Open pull requests whose latest LaunchProof result blocks, by workspace."""
         return self.checked_pulls(markers, ("\n<!-- launchproof-result:fail -->", "\n<!-- launchproof-result:error -->"))
@@ -45,11 +51,12 @@ class GitHub:
     def checked_pulls(self, markers: dict[str, str], results: tuple[str, ...] = ("",)) -> dict[str, list[int]]:
         """Open pull requests that LaunchProof has commented on, by workspace."""
         found: dict[str, list[int]] = {name: [] for name in markers}
-        for pull in self._pages("/pulls", "state=open&"):
-            for body in self.bot_comments(pull["number"]):
+        numbers = [pull["number"] for pull in self._pages("/pulls", "state=open&")]
+        for number, bodies in zip(numbers, parallel.each(lambda n: list(self.bot_comments(n)), numbers)):
+            for body in bodies:
                 for name, marker in markers.items():
                     if body.startswith(tuple(marker + result for result in results)):
-                        found[name].append(pull["number"])
+                        found[name].append(number)
         return found
 
     def comments(self, pull: int) -> Iterator[dict]:

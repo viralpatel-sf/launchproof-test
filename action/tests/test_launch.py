@@ -627,3 +627,40 @@ def test_unreadable_wrapped_request_is_refused(text):
     block = agent_module._plain({"type": "tool_approval_request", "content": {"text": text}})
     with pytest.raises(launch.Stop):
         launch.check_proposal(block, OPP)
+
+
+def test_extra_fields_are_pointed_out_and_request_notes_are_left_out(job, world):
+    real = world.get_opportunity
+    world.get_opportunity = lambda **p: {**real(**p), "ResponseMetadata": {"RequestId": f"r{len(world.sent)}"}}
+    world.change = {"opportunityId": OPP, "stage": "Launched", "projectTitle": "Renamed"}
+    job.evidence()
+    job.request()
+    assert "changes more than the stage" in world.comments[-1] and "Renamed" in world.comments[-1]
+    assert job.reply(f"/launchproof approve {job.code}") == 0
+    assert "is Launched" in world.comments[-1] and "LifeCycle.Stage" in world.comments[-1]
+    assert "ResponseMetadata" not in world.comments[-1]
+
+
+def test_an_aws_error_after_the_approval_is_reported_and_logged(job, world, monkeypatch):
+    assert job.request() == 0
+    wanted = job.code
+
+    def throttled(*args):
+        raise RuntimeError("ThrottlingException")
+
+    monkeypatch.setattr(launch.Flow, "_approve", throttled)
+    assert job.reply(f"/launchproof approve {wanted}") == 2
+    assert "Check this deal by hand" in world.comments[-1]
+    assert job.s3.log[-1]["event"] == "decision_failed"
+
+
+def test_override_after_a_stopped_deploy_is_recorded(job, world, monkeypatch):
+    from launchproof import gate
+    stopped = gate.marker("default", "0123abcd") + "\n## ⛔ Deploy stopped"
+    monkeypatch.setattr(launch.GitHub, "bot_comments", lambda self, pull: [stopped])
+    job.dir.joinpath("event.json").write_text(json.dumps({
+        "action": "created", "issue": {"number": 7, "pull_request": {}},
+        "comment": {"id": 1, "body": "/launchproof override 0123abcd hotfix for an outage",
+                    "user": {"login": "octocat"}, "created_at": "2027-01-05T10:00:00Z"}}))
+    assert job.run("override") == 0
+    assert "Rerun the deploy job" in world.comments[-1] and job.s3.log[-1]["event"] == "override"

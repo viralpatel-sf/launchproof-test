@@ -10,9 +10,20 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from . import parallel
+
 
 class Conflict(RuntimeError):
     """Someone else changed the record first."""
+
+
+def _read(s3: Any, bucket: str, key: str) -> Optional[dict[str, Any]]:
+    """The object, or None if there isn't one. It lists first: for a role that may only list its own
+    prefix, S3 answers a read of a missing object with "access denied" instead of "not found"."""
+    found = s3.list_objects_v2(Bucket=bucket, Prefix=key).get("Contents") or []
+    if not any(item["Key"] == key for item in found):
+        return None
+    return s3.get_object(Bucket=bucket, Key=key)
 
 
 class Store:
@@ -23,13 +34,9 @@ class Store:
         self._prefix = f"launchproof/{repository}/{pull}"
 
     def load(self, workspace: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
-        from botocore.exceptions import ClientError
-        try:
-            reply = self._s3.get_object(Bucket=self._bucket, Key=self._key(workspace))
-        except ClientError as error:
-            if error.response["Error"]["Code"] in ("NoSuchKey", "404"):
-                return None, None
-            raise
+        reply = _read(self._s3, self._bucket, self._key(workspace))
+        if reply is None:
+            return None, None
         return json.loads(reply["Body"].read()), reply["ETag"]
 
     def save(self, record: dict[str, Any], etag: Optional[str]) -> str:
@@ -137,9 +144,10 @@ class Deals:
         token: dict[str, str] = {}
         while True:
             page = self._s3.list_objects_v2(Bucket=self._bucket, Prefix=prefix, **token)
-            for item in page.get("Contents") or []:
-                folder, _, name = item["Key"].rpartition("/")
-                body = self._s3.get_object(Bucket=self._bucket, Key=item["Key"])["Body"].read()
+            keys = [item["Key"] for item in page.get("Contents") or []]
+            bodies = parallel.each(lambda k: self._s3.get_object(Bucket=self._bucket, Key=k)["Body"].read(), keys)
+            for key, body in zip(keys, bodies):
+                folder, _, name = key.rpartition("/")
                 files.setdefault(folder, {})[name] = json.loads(body)
             if not page.get("IsTruncated"):
                 return files
@@ -160,14 +168,8 @@ class Notes:
         self._prefix = f"launchproof-watch/{repository}/{quote(workspace, safe='')}"
 
     def get(self, name: str) -> Optional[dict[str, Any]]:
-        from botocore.exceptions import ClientError
-        try:
-            reply = self._s3.get_object(Bucket=self._bucket, Key=f"{self._prefix}/{name}.json")
-        except ClientError as error:
-            if error.response["Error"]["Code"] in ("NoSuchKey", "404"):
-                return None
-            raise
-        return json.loads(reply["Body"].read())
+        reply = _read(self._s3, self._bucket, f"{self._prefix}/{name}.json")
+        return None if reply is None else json.loads(reply["Body"].read())
 
     def put(self, name: str, data: dict[str, Any]) -> None:
         self._s3.put_object(Bucket=self._bucket, Key=f"{self._prefix}/{name}.json", ContentType="application/json",

@@ -75,6 +75,12 @@ def _check(args: argparse.Namespace, github: GitHub, number: int, head: str, bas
         if _git("cat-file", "-e", f"{commit}^{{commit}}") is None:
             raise ValueError("the checkout is missing commits; use fetch-depth: 0 with actions/checkout")
     text = _git("show", f"{base}:{args.config}")
+    changed = _git("show", f"{head}:{args.config}")
+    # Without a Terraform change no tag can be lost, so setting up a deal must not turn the check red.
+    if (changed is not None and changed != text and config.adds_revenue_id(text, changed, args.workspace)
+            and _git("diff", "--quiet", "--merge-base", base, head, "--",
+                     "*.tf", "*.tf.json", "*.tfvars", "*.tfvars.json") is not None):
+        return comment.render_setup(args.workspace), 0
     if text is None:
         with open(args.config, encoding="utf-8") as handle:
             text = handle.read()
@@ -101,7 +107,7 @@ def _check(args: argparse.Namespace, github: GitHub, number: int, head: str, bas
     allowed, override_code = None, override.code_for(report, deal.workspace)
     if blocking:
         comments = _optional("Override lookup", lambda: list(github.comments(number))) or []
-        allowed = override.find(comments, override_code, deal.approvers)
+        allowed = override.find(comments, override_code, filter(config.trusted, deal.approvers))
         if allowed:
             print(f"Override {override_code} by {allowed.person} at {allowed.time}: {json.dumps(allowed.reason)}")
 

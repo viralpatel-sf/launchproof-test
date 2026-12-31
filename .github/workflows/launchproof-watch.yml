@@ -1,6 +1,8 @@
 name: LaunchProof watch
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *" # every day, for the revenue share reminder
 
 permissions:
   contents: read

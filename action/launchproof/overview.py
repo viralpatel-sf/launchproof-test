@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Optional
 
-from . import comment, config
+from . import comment, config, parallel
 from .agent import CATALOG
 from .evidence import MISSING, VERIFIED
 
@@ -76,15 +76,15 @@ def run(text: str, selling: Any, deals: Any, github: Any, output: str, now: date
 
 
 def _opportunities(selling: Any) -> list[dict]:
-    found, token = [], {}
+    ids, token = [], {}
     while True:
         page = selling.list_opportunities(Catalog=CATALOG, MaxResults=100, **token)
         for item in page.get("OpportunitySummaries") or []:
             if (item.get("LifeCycle") or {}).get("Stage") != "Closed Lost":
-                # The list has no account ID, so each deal is read in full.
-                found.append(selling.get_opportunity(Catalog=CATALOG, Identifier=item["Id"]))
+                ids.append(item["Id"])
         if not page.get("NextToken"):
-            return found
+            # The list has no account ID, so each deal is read in full.
+            return parallel.each(lambda i: selling.get_opportunity(Catalog=CATALOG, Identifier=i), ids)
         token = {"NextToken": page["NextToken"]}
 
 
