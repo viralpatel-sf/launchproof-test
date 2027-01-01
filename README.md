@@ -1,6 +1,8 @@
 # LaunchProof
 
-AWS counts a partner's deal only when the customer's resources carry the deal's `aws-apn-id` tag, and one small Terraform edit can remove it without anyone noticing.
+[![Tests](https://github.com/viralpatel-sf/launchproof-test/actions/workflows/tests.yml/badge.svg)](https://github.com/viralpatel-sf/launchproof-test/actions/workflows/tests.yml)
+
+One of the main ways AWS counts a partner's deal is the deal's `aws-apn-id` tag on the customer's resources, and one small Terraform edit can remove it without anyone noticing.
 **LaunchProof blocks that pull request**, and after the deploy it asks the deal owner before the deal is moved to Launched.
 
 A failed check looks like this on the pull request:
@@ -48,7 +50,7 @@ A failed check looks like this on the pull request:
 
 ## Try it without AWS
 
-With Python 3.12:
+With Python 3.11 or newer:
 
 ```bash
 cd action
@@ -65,7 +67,7 @@ python3 -m pip install pytest -r requirements.txt -r requirements-explain.txt
 python3 -m pytest -q
 ```
 
-477 tests run without an AWS account.
+491 tests run without an AWS account.
 
 ## Limits
 
