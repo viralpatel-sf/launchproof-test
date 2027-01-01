@@ -99,7 +99,7 @@ jobs:
           aws-region: us-east-1
           mask-aws-account-id: true
 
-      - uses: viralpatel-sf/launchproof-test/action@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+      - uses: viralpatel-sf/launchproof-test/action@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         if: ${{ !cancelled() && steps.changes.outcome == 'success' }}
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
@@ -153,7 +153,7 @@ jobs:
           terraform show -json "$RUNNER_TEMP/plan.bin" > "$RUNNER_TEMP/plan.json"
 
       - name: Check the tag before deploying
-        uses: viralpatel-sf/launchproof-test/action/launch@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+        uses: viralpatel-sf/launchproof-test/action/launch@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: gate
@@ -168,7 +168,7 @@ jobs:
           terraform show -json > "$RUNNER_TEMP/state.json"
 
       - name: Read the live tags back
-        uses: viralpatel-sf/launchproof-test/action/launch@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+        uses: viralpatel-sf/launchproof-test/action/launch@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: evidence
@@ -182,7 +182,7 @@ jobs:
           aws-region: us-east-1
 
       - name: Ask for approval
-        uses: viralpatel-sf/launchproof-test/action/launch@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+        uses: viralpatel-sf/launchproof-test/action/launch@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: request
@@ -212,7 +212,7 @@ jobs:
           role-to-assume: ${{ vars.LAUNCHPROOF_PARTNER_ROLE_ARN }}
           aws-region: us-east-1
 
-      - uses: viralpatel-sf/launchproof-test/action/launch@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+      - uses: viralpatel-sf/launchproof-test/action/launch@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: reply
@@ -244,7 +244,7 @@ jobs:
           role-to-assume: ${{ vars.LAUNCHPROOF_PARTNER_ROLE_ARN }}
           aws-region: us-east-1
 
-      - uses: viralpatel-sf/launchproof-test/action/launch@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+      - uses: viralpatel-sf/launchproof-test/action/launch@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: override
@@ -271,7 +271,7 @@ jobs:
           role-to-assume: ${{ vars.LAUNCHPROOF_PARTNER_ROLE_ARN }}
           aws-region: us-east-1
 
-      - uses: viralpatel-sf/launchproof-test/action/launch@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+      - uses: viralpatel-sf/launchproof-test/action/launch@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: record
@@ -299,7 +299,7 @@ jobs:
           role-to-assume: ${{ vars.LAUNCHPROOF_PARTNER_ROLE_ARN }}
           aws-region: us-east-1
 
-      - uses: viralpatel-sf/launchproof-test/action/launch@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+      - uses: viralpatel-sf/launchproof-test/action/launch@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: watch
@@ -325,7 +325,7 @@ jobs:
           role-to-assume: ${{ vars.LAUNCHPROOF_PARTNER_ROLE_ARN }}
           aws-region: us-east-1
 
-      - uses: viralpatel-sf/launchproof-test/action/launch@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+      - uses: viralpatel-sf/launchproof-test/action/launch@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: report
@@ -350,7 +350,7 @@ jobs:
           role-to-assume: ${{ vars.LAUNCHPROOF_PARTNER_ROLE_ARN }}
           aws-region: us-east-1
 
-      - uses: viralpatel-sf/launchproof-test/action/launch@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+      - uses: viralpatel-sf/launchproof-test/action/launch@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: history
@@ -376,7 +376,7 @@ jobs:
           role-to-assume: ${{ vars.LAUNCHPROOF_PARTNER_ROLE_ARN }}
           aws-region: us-east-1
 
-      - uses: viralpatel-sf/launchproof-test/action/launch@f6913523a67fc5f536a8b00ba9c8c6dc1217d6e7 # launchproof
+      - uses: viralpatel-sf/launchproof-test/action/launch@ec8a51af29477c3fd22760f3f3ec96f87ffde505 # launchproof
         with:
           catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: setup
