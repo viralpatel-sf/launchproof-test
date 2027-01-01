@@ -17,11 +17,14 @@ inputs:
     description: Optional path to an Infracost breakdown JSON file
     default: ""
   partner-central:
-    description: Set to true to read the deal from Partner Central (Sandbox), after signing in to the partner account
+    description: Set to true to read the deal from Partner Central, after signing in to the partner account
     default: "false"
   explain-model:
     description: Optional Claude model ID on Amazon Bedrock, to explain a failure in plain words. It never affects the result
     default: ""
+  catalog:
+    description: sandbox (practice deals, the default) or live (real deals). Approving in live changes a real deal
+    default: sandbox
   approvers:
     description: Optional GitHub usernames, comma separated. If set, only they can approve, share or override
     default: ""
@@ -48,6 +51,7 @@ runs:
         python3 -P -m launchproof.pr --plan "$LP_PLAN" --no-changes "$LP_NO_CHANGES" --workspace "$LP_WORKSPACE" --config "$LP_CONFIG" --costs "$LP_COSTS" --partner-central "$LP_PARTNER_CENTRAL" --explain-model "$LP_EXPLAIN_MODEL"
       env:
         LP_HOME: ${{ github.action_path }}
+        LP_CATALOG: ${{ inputs.catalog }}
         LP_PARTNER_CENTRAL: ${{ inputs.partner-central }}
         LP_EXPLAIN_MODEL: ${{ inputs.explain-model }}
         GITHUB_TOKEN: ${{ inputs.github-token }}

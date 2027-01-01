@@ -1,7 +1,8 @@
-"""Client for the Partner Central agent's MCP server. Sandbox only (N1)."""
+"""Client for the Partner Central agent's MCP server. Sandbox unless LP_CATALOG says live (N1)."""
 from __future__ import annotations
 
 import json
+import os
 import random
 import time
 import urllib.error
@@ -10,12 +11,25 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 ENDPOINT = "https://partnercentral-agents-mcp.us-east-1.api.aws/mcp"
-SERVICE, REGION, CATALOG = "partnercentral-agents-mcp", "us-east-1", "Sandbox"
+SERVICE, REGION = "partnercentral-agents-mcp", "us-east-1"
+CATALOGS = {"sandbox": "Sandbox", "live": "AWS"}  # the setting, and Partner Central's name for it
 _LIMIT_EXCEEDED, _INTERNAL = -32004, -32603
 
 
 class AgentError(RuntimeError):
     pass
+
+
+def catalog() -> str:
+    """The Partner Central catalog. Practice deals (Sandbox) unless real ones are asked for by name."""
+    chosen = (os.environ.get("LP_CATALOG") or "sandbox").strip().lower()
+    if chosen not in CATALOGS:
+        raise ValueError("the catalog setting must be sandbox or live")
+    return CATALOGS[chosen]
+
+
+def catalog_label() -> str:
+    return "Sandbox" if catalog() == "Sandbox" else "Live"
 
 
 @dataclass(frozen=True)
@@ -62,7 +76,7 @@ class Agent:
         """The whole conversation, for the audit trail. Read only."""
         self._start()
         result = self._rpc("tools/call", {"name": "getSession", "arguments": {
-            "sessionId": session_id, "catalog": CATALOG}}, True)
+            "sessionId": session_id, "catalog": catalog()}}, True)
         blocks = result.get("content") or [{}]
         found = json.loads(blocks[0].get("text") or "")
         if result.get("isError") or not isinstance(found, dict):
@@ -88,7 +102,7 @@ class Agent:
 
     def _send(self, content: list[dict], session_id: Optional[str], retry_internal: bool) -> Reply:
         self._start()
-        arguments: dict[str, Any] = {"content": content, "catalog": CATALOG}
+        arguments: dict[str, Any] = {"content": content, "catalog": catalog()}
         if session_id:
             arguments["sessionId"] = session_id
         result = self._rpc("tools/call", {"name": "sendMessage", "arguments": arguments}, retry_internal)

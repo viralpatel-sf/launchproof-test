@@ -9,7 +9,8 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Optional
 
 from . import evidence as ev
-from .agent import CATALOG, Agent, AgentError, Reply
+from . import marketplace
+from .agent import Agent, AgentError, Reply, catalog, catalog_label
 from .comment import code
 from .config import Deal
 from .github import GitHub
@@ -45,7 +46,7 @@ class Flow:
         self.github.comment(self.pull, body)
 
     def opportunity(self) -> dict[str, Any]:
-        found = self.aws.selling().get_opportunity(Catalog=CATALOG, Identifier=self.deal.opportunity_id)
+        found = self.aws.selling().get_opportunity(Catalog=catalog(), Identifier=self.deal.opportunity_id)
         found.pop("ResponseMetadata", None)
         account = ((found.get("Customer") or {}).get("Account") or {}).get("AwsAccountId")
         if account != self.deal.customer_account_id:  # F3
@@ -97,7 +98,7 @@ class Flow:
         record = {
             "workspace": self.deal.workspace, "opportunity_id": self.deal.opportunity_id, "status": "pending",
             "session_id": reply.session_id, "tool_use_id": proposal["toolUseId"],
-            "tool_name": str(proposal.get("toolName", "")), "parameters": parameters,
+            "tool_name": str(proposal.get("toolName", "")), "parameters": parameters, "catalog": catalog(),
             "created_at": self.now.isoformat(), "opportunity_version": _version(opportunity), "evidence": evidence}
         record["code"] = _digest(record)
         if session_started:  # the agent's session ends 48 hours after it began, not after the last proposal
@@ -110,6 +111,8 @@ class Flow:
     def decide(self, record: dict[str, Any], etag: Optional[str], decision: str, note: str, person: str) -> int:
         if record["opportunity_id"] != self.deal.opportunity_id or record["code"] != _digest(record):
             raise Stop("The stored request does not match the config file.")
+        if record.get("catalog", "Sandbox") != catalog():
+            raise Stop("The catalog setting changed since this request was made.")
         opportunity = self.opportunity()
         if _stage(opportunity) == "Launched":
             raise Stop("The opportunity is already Launched.")
@@ -213,7 +216,7 @@ class Flow:
         """AWS's own stage for the deal, which can differ from the partner's."""
         try:
             found = self.aws.selling().get_aws_opportunity_summary(
-                Catalog=CATALOG, RelatedOpportunityIdentifier=self.deal.opportunity_id)
+                Catalog=catalog(), RelatedOpportunityIdentifier=self.deal.opportunity_id)
             stage = (found.get("LifeCycle") or {}).get("Stage")
         except Exception as error:
             print(f"launchproof: AWS's view of the deal is unavailable: {type(error).__name__}", file=sys.stderr)
@@ -237,7 +240,10 @@ class Flow:
         lines = [f"## 🚀 Approve the launch of {code(self.deal.name)}?", "",
                  f"@{self.deal.deal_owner}, the change was deployed and {verified} of {len(rows_ok)} resources "
                  "were confirmed to carry the tag. Nothing changes in Partner Central until you approve.", "",
+                 *(["**This is a real deal (Live catalog). Approving changes it in Partner Central.**", ""]
+                   if catalog() != "Sandbox" else []),
                  *self._aws_view(),
+                 *marketplace.section(self.deal, opportunity, self.aws.marketplace),
                  *(["The agent asked in plain text, so it sent no list of fields. Approving tells it to change "
                     "only the stage. LaunchProof then reports every field that changed.", ""]
                    if record["tool_name"] == TEXT_REQUEST else []),
@@ -248,7 +254,7 @@ class Flow:
                       if line.strip()), ""] if concerns else []),
                  "AWS also sets the deal's target close date to the launch day.", "",
                  "Reply with one of these:", "", _usage(record["code"]), "",
-                 f"<sub>Sandbox catalog · tool {code(record['tool_name'])} · "
+                 f"<sub>{catalog_label()} catalog · tool {code(record['tool_name'])} · "
                  f"deployed commit {html.escape(record['evidence']['commit'][:12])}</sub>"]
         return "\n".join(lines) + "\n"
 

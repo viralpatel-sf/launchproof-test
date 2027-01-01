@@ -1,0 +1,218 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "LaunchProof: the plan and deploy roles for one repository, in the customer account",
+  "Parameters": {
+    "Repository": {
+      "Type": "String",
+      "AllowedPattern": "[^*?]+@[0-9]+/[^*?]+@[0-9]+",
+      "Description": "GitHub owner@ID/repository@ID"
+    },
+    "StateBucket": {
+      "Type": "String",
+      "MinLength": 3,
+      "Description": "The existing S3 bucket that holds the Terraform state"
+    },
+    "StateKeyPrefix": {
+      "Type": "String",
+      "Default": "*",
+      "Description": "State keys the roles may use, for example my-project/*"
+    },
+    "DeployPolicyArn": {
+      "Type": "String",
+      "Description": "Your own IAM policy with the permissions your Terraform needs to deploy"
+    },
+    "PlanPolicyArn": {
+      "Type": "String",
+      "Default": "arn:aws:iam::aws:policy/ReadOnlyAccess",
+      "Description": "Read-only policy for the plan. The default can read all data in the account, so narrow it if you can"
+    },
+    "Environment": {
+      "Type": "String",
+      "Default": "production",
+      "Description": "GitHub environment of the deploy job. Limit it to the main branch in GitHub"
+    },
+    "CreateGitHubProvider": {
+      "Type": "String",
+      "AllowedValues": [
+        "yes",
+        "no"
+      ],
+      "Default": "yes",
+      "Description": "no if this account already has token.actions.githubusercontent.com as an identity provider"
+    }
+  },
+  "Conditions": {
+    "MakeProvider": {
+      "Fn::Equals": [
+        {
+          "Ref": "CreateGitHubProvider"
+        },
+        "yes"
+      ]
+    }
+  },
+  "Resources": {
+    "GitHubProvider": {
+      "Type": "AWS::IAM::OIDCProvider",
+      "Condition": "MakeProvider",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "Url": "https://token.actions.githubusercontent.com",
+        "ClientIdList": [
+          "sts.amazonaws.com"
+        ]
+      }
+    },
+    "PlanRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Description": "LaunchProof pull request plan",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": {
+                  "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+                }
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": {
+                    "Fn::Sub": "repo:${Repository}:pull_request"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Ref": "PlanPolicyArn"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "LaunchProofState",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "FindState",
+                  "Effect": "Allow",
+                  "Action": "s3:ListBucket",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${StateBucket}"
+                  }
+                },
+                {
+                  "Sid": "ReadState",
+                  "Effect": "Allow",
+                  "Action": "s3:GetObject",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${StateBucket}/${StateKeyPrefix}"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "DeployRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Description": "LaunchProof deploy",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": {
+                  "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+                }
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                  "token.actions.githubusercontent.com:sub": {
+                    "Fn::Sub": "repo:${Repository}:environment:${Environment}"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Ref": "DeployPolicyArn"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "LaunchProofState",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "FindState",
+                  "Effect": "Allow",
+                  "Action": "s3:ListBucket",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${StateBucket}"
+                  }
+                },
+                {
+                  "Sid": "KeepState",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject",
+                    "s3:DeleteObject"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::${StateBucket}/${StateKeyPrefix}"
+                  }
+                },
+                {
+                  "Sid": "ReadLiveTags",
+                  "Effect": "Allow",
+                  "Action": "tag:GetResources",
+                  "Resource": "*"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "PlanRoleArn": {
+      "Description": "GitHub variable LAUNCHPROOF_PLAN_ROLE_ARN",
+      "Value": {
+        "Fn::GetAtt": [
+          "PlanRole",
+          "Arn"
+        ]
+      }
+    },
+    "DeployRoleArn": {
+      "Description": "GitHub variable LAUNCHPROOF_DEPLOY_ROLE_ARN",
+      "Value": {
+        "Fn::GetAtt": [
+          "DeployRole",
+          "Arn"
+        ]
+      }
+    }
+  }
+}

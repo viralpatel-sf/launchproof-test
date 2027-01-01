@@ -50,6 +50,7 @@ jobs:
       - name: Check the tag before deploying
         uses: YOUR-ORG/launchproof-test/action/launch@COMMIT-SHA
         with:
+          catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: gate
           approvers: ${{ vars.LAUNCHPROOF_APPROVERS }}
           workspace: ${{ env.TF_WORKSPACE }}
@@ -64,6 +65,7 @@ jobs:
       - name: Read the live tags back
         uses: YOUR-ORG/launchproof-test/action/launch@COMMIT-SHA
         with:
+          catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: evidence
           workspace: ${{ env.TF_WORKSPACE }}
           state: ${{ runner.temp }}/state.json
@@ -77,6 +79,7 @@ jobs:
       - name: Ask for approval
         uses: YOUR-ORG/launchproof-test/action/launch@COMMIT-SHA
         with:
+          catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: request
           workspace: ${{ env.TF_WORKSPACE }}
           state-bucket: ${{ vars.LAUNCHPROOF_STATE_BUCKET }}

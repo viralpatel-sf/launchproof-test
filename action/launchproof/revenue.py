@@ -1,4 +1,4 @@
-"""Revenue IDs (F2) and the monthly share that links one to a Launched deal (F20, F21). Sandbox only (N1)."""
+"""Revenue IDs (F2) and the monthly share that links one to a Launched deal (F20, F21). Sandbox unless set to live (N1)."""
 from __future__ import annotations
 
 import calendar
@@ -13,7 +13,7 @@ from decimal import Decimal
 from typing import Any, Callable, Optional
 
 from . import config
-from .agent import CATALOG
+from .agent import catalog
 
 _PLACEHOLDER = "ra-0000000000000"
 
@@ -31,7 +31,7 @@ def set_up(text: str, workspace: str, selling: Any, revenue: Any) -> tuple[str, 
         _attribution(revenue, deal.revenue_id)  # stops if AWS doesn't know it
         return text, deal.revenue_id, False
     draft = config.parse(_insert(text, workspace, _PLACEHOLDER), workspace)  # checks every other field first
-    found = selling.get_opportunity(Catalog=CATALOG, Identifier=draft.opportunity_id)
+    found = selling.get_opportunity(Catalog=catalog(), Identifier=draft.opportunity_id)
     account = ((found.get("Customer") or {}).get("Account") or {}).get("AwsAccountId")
     if account != draft.customer_account_id:
         raise Stop(f"Opportunity {draft.opportunity_id} has customer account {account or 'missing'}, "
@@ -42,7 +42,7 @@ def set_up(text: str, workspace: str, selling: Any, revenue: Any) -> tuple[str, 
 
 def find_or_create(revenue: Any, name: str) -> tuple[str, bool]:
     """The name holds the deal's ID, so a second run finds the first run's revenue ID."""
-    pages = revenue.get_paginator("list_revenue_attributions").paginate(Catalog=CATALOG)
+    pages = revenue.get_paginator("list_revenue_attributions").paginate(Catalog=catalog())
     same = [a["Id"] for page in pages for a in page.get("RevenueAttributionSummaries") or [] if a.get("Name") == name]
     if len(same) > 1:
         raise Stop(f"There are {len(same)} revenue IDs named {name!r}: {', '.join(map(_short, same))}. "
@@ -50,7 +50,7 @@ def find_or_create(revenue: Any, name: str) -> tuple[str, bool]:
     if same:
         return _short(same[0]), False
     made = revenue.create_revenue_attribution(
-        Catalog=CATALOG, Name=name, TenancyModel="SINGLE_TENANT",
+        Catalog=catalog(), Name=name, TenancyModel="SINGLE_TENANT",
         ClientToken=hashlib.sha256(name.encode()).hexdigest())  # two runs at once still make one ID
     return _short(made["Id"]), True
 
@@ -145,7 +145,7 @@ def record_share(revenue: Any, revenue_id: str, opportunity_id: str, account_id:
         change["RevenueAttributionAllocationId"] = own["RevenueAttributionAllocationId"]
     attribution = _attribution(revenue, revenue_id)
     task = revenue.start_revenue_attribution_allocations_task(
-        Catalog=CATALOG, RevenueAttributionIdentifier=revenue_id, ClientToken=str(uuid.uuid4()),
+        Catalog=catalog(), RevenueAttributionIdentifier=revenue_id, ClientToken=str(uuid.uuid4()),
         RevenueAttributionRevision=attribution.get("LatestRevision") or attribution.get("Revision") or "1",
         RevenueShareAllocations=[change])
     for error in _wait(revenue, revenue_id, task["TaskId"], sleep):
@@ -168,7 +168,7 @@ def _shares(revenue: Any, revenue_id: str, opportunity_id: str, account_id: str,
             month: date) -> tuple[Optional[dict[str, Any]], Decimal]:
     """This deal's entry for the month, if any, and the active total of all the others."""
     pages = revenue.get_paginator("list_revenue_attribution_allocations").paginate(
-        Catalog=CATALOG, RevenueAttributionIdentifier=revenue_id)
+        Catalog=catalog(), RevenueAttributionIdentifier=revenue_id)
     own, others = [], Decimal(0)
     for page in pages:
         for entry in page["RevenueAttributionAllocationSummaries"]:
@@ -186,16 +186,16 @@ def _shares(revenue: Any, revenue_id: str, opportunity_id: str, account_id: str,
 def _attribution(revenue: Any, revenue_id: str) -> dict[str, Any]:
     from botocore.exceptions import ClientError
     try:
-        return revenue.get_revenue_attribution(Catalog=CATALOG, Identifier=revenue_id)
+        return revenue.get_revenue_attribution(Catalog=catalog(), Identifier=revenue_id)
     except ClientError as error:
         if error.response["Error"]["Code"] == "ResourceNotFoundException":
-            raise Stop(f"AWS has no revenue ID {revenue_id} in the {CATALOG} catalog. Check the config file.") from None
+            raise Stop(f"AWS has no revenue ID {revenue_id} in the {catalog()} catalog. Check the config file.") from None
         raise
 
 
 def _wait(revenue: Any, revenue_id: str, task_id: str, sleep: Callable[[float], None]) -> list[dict[str, Any]]:
     for _ in range(30):
-        task = revenue.get_revenue_attribution_allocations_task(Catalog=CATALOG, RevenueAttributionIdentifier=revenue_id)
+        task = revenue.get_revenue_attribution_allocations_task(Catalog=catalog(), RevenueAttributionIdentifier=revenue_id)
         # AWS returns only the latest task. If that's no longer ours, the read back decides.
         if task["TaskId"] != task_id or (task["Status"] == "COMPLETE" and not task.get("ErrorDetailList")):
             return []

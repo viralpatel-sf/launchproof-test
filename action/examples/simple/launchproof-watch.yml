@@ -1,0 +1,23 @@
+# Copy to .github/workflows/launchproof-watch.yml and replace COMMIT-SHA. Keep the file name:
+# the EventBridge rule starts it (see aws/opportunity-events.json).
+name: LaunchProof watch
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_run:
+    workflows: [LaunchProof]
+    types: [completed]
+
+# The most any job may use. Each job inside takes only what it needs.
+permissions:
+  contents: write # setup pushes a branch
+  pull-requests: write
+  id-token: write
+  actions: write # override repeats the check
+
+jobs:
+  launchproof:
+    uses: viralpatel-sf/launchproof-test/.github/workflows/client.yml@COMMIT-SHA
+    with:
+      command: watch

@@ -5,6 +5,7 @@ import hashlib
 import html
 from typing import Optional
 
+from .agent import catalog_label
 from . import config
 from .config import Deal
 from .costs import Spend
@@ -95,7 +96,7 @@ def render(report: Report, deal: Deal, spend: Optional[Spend], suggested: int = 
 
     counts = ", ".join(f"{len(report.with_status(s))} {s.value}" for s in
                        (Status.COVERED, Status.MISSING, Status.CONFLICT, Status.UNKNOWN, Status.SKIPPED))
-    source = ("The customer account ID was checked against Partner Central (Sandbox)." if found and found.available
+    source = (f"The customer account ID was checked against Partner Central ({catalog_label()})." if found and found.available
               else "Deal details come from the config file and were not checked against Partner Central.")
     lines += ["", f"<sub>{counts}. Fixed rules decide the result. {source}</sub>"]
     return "\n".join(lines) + "\n"

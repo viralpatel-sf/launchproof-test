@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable, Optional
 
-from .agent import CATALOG, Agent, AgentError
+from .agent import Agent, AgentError
 from .config import ConfigError, Deal
 from .flow import ask_for_launch
 from .proposal import _flatten, _show, _stage, check_proposal, launch_message, other_changes
@@ -31,6 +31,7 @@ from .rules import ExpectedTag
 TITLE = "LaunchProof sandbox test"
 CUSTOMER_ACCOUNT = "111122223333"  # the example account ID from AWS's documentation
 STAGES = ["Prospect", "Qualified", "Technical Validation", "Business Validation", "Committed"]
+CATALOG = "Sandbox"  # this script makes deals, so it never uses the real catalog
 
 
 class Report:
@@ -393,6 +394,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("launchproof: no person to record as the approver", file=sys.stderr)
         return 2
     report = Report()
+    os.environ["LP_CATALOG"] = "sandbox"
     try:
         import boto3
         session = boto3.Session(region_name="us-east-1")

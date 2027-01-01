@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Iterator
 
-from .agent import CATALOG
+from .agent import catalog
 from .comment import code
 from .revenue import Stop
 
@@ -52,7 +52,7 @@ def other_changes(fields: list[tuple[str, Any]], opportunity: dict[str, Any]) ->
     current: dict[str, set[str]] = {}
     for name, value in _flatten(opportunity):
         current.setdefault(_leaf(name), set()).add(_show(value))
-    ids = {opportunity.get("Id"), opportunity.get("Arn"), CATALOG}
+    ids = {opportunity.get("Id"), opportunity.get("Arn"), catalog()}
     found = []
     for name, value in fields:
         if _leaf(name) in ("stage", "clienttoken"):

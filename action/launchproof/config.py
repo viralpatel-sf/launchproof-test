@@ -15,7 +15,7 @@ _REQUIRED = {
     "customer_account_id": (re.compile(r"[0-9]{12}"), "12 digits in quotes"),
     "deal_owner": (re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})"), "a GitHub username without @"),
 }
-_OPTIONAL = {"deal_name", "tag_key", "tag_value"}
+_OPTIONAL = {"deal_name", "tag_key", "tag_value", "marketplace_offer_id"}
 
 
 class ConfigError(ValueError):
@@ -32,6 +32,7 @@ class Deal:
     name: str
     expected: ExpectedTag
     approvers: tuple[str, ...] = ()  # who may override a failed check (F12)
+    marketplace_offer_id: str = ""  # for a deal with no offer linked in Partner Central
 
 
 def trusted(person: str) -> bool:
@@ -118,6 +119,9 @@ def parse(text: str, workspace: str, need_revenue_id: bool = True) -> Deal:
     for field in sorted(_OPTIONAL & entry.keys()):
         if not isinstance(entry[field], str) or not entry[field].strip():
             problems.append(f"{field} must be non-empty text")
+    offer = entry.get("marketplace_offer_id")
+    if isinstance(offer, str) and offer.strip() and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", offer):
+        problems.append("marketplace_offer_id must be the offer's ID, not its ARN")
     for field in sorted(entry.keys() - _REQUIRED.keys() - _OPTIONAL - {"override_approvers"}):
         problems.append(f"{field} is not a known field")
     approvers, name = entry.get("override_approvers", [entry.get("deal_owner")]), _REQUIRED["deal_owner"][0]
@@ -132,4 +136,5 @@ def parse(text: str, workspace: str, need_revenue_id: bool = True) -> Deal:
     except ValueError as error:
         raise ConfigError(f"workspace {workspace!r}: {error}") from None
     return Deal(workspace, entry["opportunity_id"], entry["revenue_id"], entry["customer_account_id"],
-                entry["deal_owner"], entry.get("deal_name", entry["opportunity_id"]), expected, tuple(approvers))
+                entry["deal_owner"], entry.get("deal_name", entry["opportunity_id"]), expected, tuple(approvers),
+                entry.get("marketplace_offer_id", ""))

@@ -1,7 +1,13 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "LaunchProof launch test: approval role and records bucket for the partner account (Sandbox catalog only)",
+  "Description": "LaunchProof launch test: approval role and records bucket for the partner account (Sandbox unless Catalog is AWS)",
   "Parameters": {
+    "Catalog": {
+      "Type": "String",
+      "AllowedValues": ["Sandbox", "AWS"],
+      "Default": "Sandbox",
+      "Description": "Partner Central deals these roles may touch. Sandbox is practice data; AWS is real deals"
+    },
     "Repository": {
       "Type": "String",
       "Default": "himanshuSeaflux@152153808/launchproof-test@1510048765",
@@ -93,7 +99,7 @@
       "Type": "AWS::IAM::Role",
       "Properties": {
         "RoleName": "LaunchProofApproval",
-        "Description": "LaunchProof approvals and revenue shares, Sandbox catalog only",
+        "Description": "LaunchProof approvals and revenue shares",
         "MaxSessionDuration": 3600,
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
@@ -138,7 +144,7 @@
                   "Resource": "*",
                   "Condition": {
                     "StringEquals": {
-                      "partnercentral:Catalog": "Sandbox"
+                      "partnercentral:Catalog": {"Ref": "Catalog"}
                     }
                   }
                 },
@@ -150,10 +156,10 @@
                     "partnercentral:StartRevenueAttributionAllocationsTask",
                     "partnercentral:GetRevenueAttributionAllocationsTask"
                   ],
-                  "Resource": "arn:aws:partnercentral:*:*:catalog/Sandbox/revenue-attribution/*",
+                  "Resource": "arn:aws:partnercentral:*:*:catalog/*/revenue-attribution/*",
                   "Condition": {
                     "StringEquals": {
-                      "partnercentral:Catalog": "Sandbox"
+                      "partnercentral:Catalog": {"Ref": "Catalog"}
                     }
                   }
                 },
@@ -164,10 +170,24 @@
                   "Resource": "*",
                   "Condition": {
                     "StringEquals": {
-                      "partnercentral:Catalog": "Sandbox"
+                      "partnercentral:Catalog": {"Ref": "Catalog"}
                     },
                     "Bool": {
                       "aws:IsMcpServiceAction": "true"
+                    }
+                  }
+                },
+                {
+                  "Sid": "ReadAgreements",
+                  "Effect": "Allow",
+                  "Action": [
+                    "aws-marketplace:SearchAgreements",
+                    "aws-marketplace:DescribeAgreement"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "aws-marketplace:PartyType": "Proposer"
                     }
                   }
                 },
@@ -292,7 +312,7 @@
                   "Resource": "*",
                   "Condition": {
                     "StringEquals": {
-                      "partnercentral:Catalog": "Sandbox"
+                      "partnercentral:Catalog": {"Ref": "Catalog"}
                     }
                   }
                 },
