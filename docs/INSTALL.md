@@ -8,7 +8,7 @@ You need:
 - **Terraform state kept remotely**, for example in an S3 bucket. Each run starts on a new machine, so local state is lost and a deploy would create everything again.
 - A customer AWS account, and a partner account with a deal in the Partner Central **Sandbox**.
 
-In the steps below, `SHA` is the full 40-character commit of this repository that you want to use.
+In the steps below, `SHA` is the full 40-character commit of this repository that you want to use, for example the commit of the latest release.
 
 ## 1. Create the AWS roles
 
