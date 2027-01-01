@@ -366,6 +366,7 @@ jobs:
       group: launchproof-setup
     permissions:
       contents: write
+      pull-requests: write
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -383,16 +384,28 @@ jobs:
           workspace: ${{ inputs.workspace }}
           state-bucket: ${{ vars.LAUNCHPROOF_STATE_BUCKET }}
 
-      # A person opens the pull request, so the config change gets a normal review.
-      - name: Push the change to a new branch
+      # A person still merges it, so the config change gets a normal review.
+      - name: Open a pull request with the change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
         run: |
           if git diff --quiet -- .launchproof.toml; then
             echo "The config file already has its revenue ID." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          revenue_id=$(git diff -U0 -- .launchproof.toml | grep -oE 'ra-[a-z0-9]{13}' | head -n 1 || true)
+          echo "Revenue ID: \`$revenue_id\`" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
           branch="launchproof-setup-$GITHUB_RUN_ID"
           git switch -c "$branch"
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -m "Add the deal's revenue ID" -- .launchproof.toml
           git push origin "$branch"
-          echo "[Open a pull request with the revenue ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+          note="Made by the LaunchProof setup job. GitHub does not start checks on a pull request that a workflow opened, so close it and reopen it once. Merge when the check is green."
+          if url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$BASE" --head "$branch" --title "Add the deal's revenue ID" --body "$note"); then
+            echo "Pull request with the revenue ID: $url (close and reopen it to start the check)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            # The repository may not let Actions open pull requests. Then a person opens it.
+            echo "[Open a pull request with the revenue ID]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+          fi

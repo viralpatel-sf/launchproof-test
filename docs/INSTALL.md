@@ -52,7 +52,7 @@ Prefer one file for each job, so you can change the steps? Copy the files you ne
 1. Open **Actions → LaunchProof → Run workflow**, choose `setup`, and merge the change it makes.
 2. Add the new ID to your Terraform as the `aws-apn-id` tag and open a pull request. The check should be green.
 
-The setup job pushes a branch and gives you a link to open the pull request.
+The setup job pushes a branch. If **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** is on, it also opens the pull request: close and reopen it once, because GitHub does not start checks on a pull request that a workflow opened. If the setting is off, the run gives you a link to open it yourself.
 
 To try it, open a pull request that removes the tag. The check should turn red.
 
