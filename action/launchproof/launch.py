@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable, Optional
 
-from . import audit, comment, config, evidence as ev, gate, overview, override, watch
+from . import audit, comment, config, evidence as ev, gate, marketplace, overview, override, watch
 from .agent import Agent, AgentError
 from .comment import code
 from .config import Deal
@@ -50,6 +50,7 @@ class Aws:
     s3: Callable[[], Any]
     agent: Callable[[], Agent]
     revenue: Callable[[], Any]
+    marketplace: Optional[Callable[[], Any]] = None
 
 
 def real_aws() -> Aws:
@@ -63,7 +64,8 @@ def real_aws() -> Aws:
                                        config=Config(retries={"mode": "adaptive", "max_attempts": 8})),
         s3=lambda: session.client("s3", region_name=os.environ.get("LP_BUCKET_REGION") or "us-east-1"),
         agent=lambda: Agent(session.get_credentials().get_frozen_credentials()),
-        revenue=lambda: session.client("partnercentral-revenue-measurement"))
+        revenue=lambda: session.client("partnercentral-revenue-measurement"),
+        marketplace=marketplace.client)
 
 
 def main(argv: Optional[list[str]] = None, aws: Optional[Aws] = None,

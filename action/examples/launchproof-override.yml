@@ -35,6 +35,7 @@ jobs:
 
       - uses: YOUR-ORG/launchproof-test/action/launch@COMMIT-SHA
         with:
+          catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: override
           approvers: ${{ vars.LAUNCHPROOF_APPROVERS }}
           state-bucket: ${{ vars.LAUNCHPROOF_STATE_BUCKET }}

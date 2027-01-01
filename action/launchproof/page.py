@@ -6,6 +6,7 @@ from html import escape
 from typing import Optional
 from urllib.parse import quote
 
+from .agent import catalog_label
 from .comment import code
 from .overview import Group, Row
 
@@ -89,7 +90,7 @@ def render(rows: list[Row], now: datetime, error: Optional[str], server: str, hi
             "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
             f"<title>LaunchProof deals</title><style>{_CSS}</style></head><body><main>"
             f"<h1>{headline(rows, error)}</h1>"
-            f'<p class="about">Updated {now.day} {now:%B %Y at %H:%M} UTC. These are Partner Central sandbox deals, '
+            f'<p class="about">Updated {now.day} {now:%B %Y at %H:%M} UTC. These are Partner Central {catalog_label().lower()} deals, '
             f"not live client deals.{_hidden(hidden)}</p>{note}{''.join(parts)}</main></body></html>\n")
 
 

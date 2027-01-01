@@ -31,6 +31,9 @@ inputs:
   config:
     default: .launchproof.toml
     description: Config file path from the repository root
+  catalog:
+    description: sandbox (practice deals, the default) or live (real deals). Approving in live changes a real deal
+    default: sandbox
   approvers:
     description: Optional GitHub usernames, comma separated. If set, only they can approve, share or override
     default: ""
@@ -49,6 +52,7 @@ runs:
         python3 -P -m launchproof.launch "$LP_COMMAND" --workspace "$LP_WORKSPACE" --plan "$LP_PLAN" --state "$LP_STATE" --evidence "$LP_EVIDENCE" --state-bucket "$LP_STATE_BUCKET" --upload-bucket "$LP_UPLOAD_BUCKET" --output "$LP_OUTPUT" --config "$LP_CONFIG"
       env:
         LP_HOME: ${{ github.action_path }}/..
+        LP_CATALOG: ${{ inputs.catalog }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         LP_APPROVERS: ${{ inputs.approvers }}
         LP_COMMAND: ${{ inputs.command }}

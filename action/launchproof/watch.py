@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import comment, config
-from .agent import CATALOG
+from .agent import catalog, catalog_label
 from .comment import code
 from .config import Deal
 from .github import GitHub
@@ -33,7 +33,7 @@ def run(text: str, aws: Any, github: GitHub, bucket: str, now: datetime) -> int:
 
 def _one(deal: Deal, open_pulls: list[int], deployed: int | None, aws: Any, s3: Any, github: GitHub, bucket: str,
          now: datetime) -> None:
-    found = aws.selling().get_opportunity(Catalog=CATALOG, Identifier=deal.opportunity_id)
+    found = aws.selling().get_opportunity(Catalog=catalog(), Identifier=deal.opportunity_id)
     stage = (found.get("LifeCycle") or {}).get("Stage")
     if not stage:
         raise RuntimeError(f"Partner Central gave no stage for {deal.opportunity_id}")
@@ -78,5 +78,5 @@ def _remind(deal: Deal, pull: int | None, aws: Any, s3: Any, github: GitHub, buc
 
 def _stage_body(mark: str, deal: Deal, before: str, after: str, now: datetime) -> str:
     return "\n".join([mark, f"## 🔄 {code(deal.name)} is now {code(after)}", "",
-                      f"The deal's stage in Partner Central (Sandbox) changed from {code(before)} to {code(after)}.", "",
+                      f"The deal's stage in Partner Central ({catalog_label()}) changed from {code(before)} to {code(after)}.", "",
                       f"<sub>{code(deal.opportunity_id)} · seen {now:%Y-%m-%d %H:%M} UTC</sub>"]) + "\n"

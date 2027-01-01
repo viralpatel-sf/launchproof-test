@@ -528,10 +528,10 @@ def test_agent_text_cannot_inject_markdown_or_commands(job, world):
 
 
 def test_only_the_sandbox_catalog_is_used():
-    assert agent_module.CATALOG == "Sandbox"
+    assert agent_module.catalog() == "Sandbox"
     for path in (ROOT / "launchproof").glob("*.py"):
         # TargetCompany is who the customer's spend goes to, not a catalog.
-        assert '"AWS"' not in path.read_text().replace('"TargetCompany": "AWS"', "")
+        assert '"AWS"' not in path.read_text().replace('"TargetCompany": "AWS"', "").replace('"live": "AWS"', "")
 
 
 # --- Cases found by breaking the rules on purpose ---

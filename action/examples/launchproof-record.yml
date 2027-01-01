@@ -30,5 +30,6 @@ jobs:
 
       - uses: YOUR-ORG/launchproof-test/action/launch@COMMIT-SHA
         with:
+          catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: record
           state-bucket: ${{ vars.LAUNCHPROOF_STATE_BUCKET }}

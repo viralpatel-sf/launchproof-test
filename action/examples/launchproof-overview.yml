@@ -27,6 +27,7 @@ jobs:
 
       - uses: YOUR-ORG/launchproof-test/action/launch@COMMIT-SHA
         with:
+          catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           command: overview
           state-bucket: ${{ vars.LAUNCHPROOF_STATE_BUCKET }}
           output: ${{ runner.temp }}/deals.html

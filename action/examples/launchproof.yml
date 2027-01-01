@@ -86,6 +86,7 @@ jobs:
       - uses: YOUR-ORG/launchproof-test/action@COMMIT-SHA
         if: ${{ !cancelled() && steps.changes.outcome == 'success' }}
         with:
+          catalog: ${{ vars.LAUNCHPROOF_CATALOG }}
           no-changes: ${{ steps.changes.outputs.found != 'true' }}
           plan: ${{ runner.temp }}/plan.json
           workspace: ${{ env.TF_WORKSPACE }}

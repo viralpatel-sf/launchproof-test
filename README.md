@@ -1,60 +1,108 @@
-# LaunchProof test
+# LaunchProof
 
-Tries LaunchProof end to end. The deal is invented and lives in the Partner Central sandbox. Merging a change in `infra` deploys two small queues to the test AWS account.
+AWS counts a partner's deal only when the customer's resources carry the deal's `aws-apn-id` tag, and one small Terraform edit can remove it without anyone noticing.
+**LaunchProof blocks that pull request**, and after the deploy it asks the deal owner before the deal is moved to Launched.
 
-## Install on your Terraform repository
+A failed check looks like this on the pull request:
 
-### Before you start
+> ## ❌ Merge blocked. This change drops AWS credit on a live deal.
+>
+> | Resource | Problem |
+> |---|---|
+> | `aws_s3_bucket.data` | This change removes the aws-apn-id tag. |
+>
+> **How to fix it:** commit the suggestion LaunchProof left on the pull request.
 
-You need:
+## How it works
 
-- A Terraform repository on GitHub with the same owner as this one. This repository is private, so the other one must be private too.
-- **Terraform state kept remotely**, for example in an S3 bucket. The workflows run on a new machine each time, so local state is lost and a deploy would create everything again.
-- GitHub set up as an identity provider in AWS (`https://token.actions.githubusercontent.com`, audience `sts.amazonaws.com`).
-- A customer AWS account, and a partner account with a deal in the Partner Central **Sandbox**.
+1. **Check.** A pull request runs `terraform plan`. Fixed rules decide whether every resource keeps the tag. No AI decides the result.
+2. **Fix.** A red check comes with a suggestion that puts the tag back. An approver can override it, with a reason on record.
+3. **Deploy.** After the merge, the tag is checked again before `terraform apply`, and the live tags are read back after it.
+4. **Approve.** The Partner Central agent proposes moving the deal to Launched. Nothing changes until the deal owner approves in a pull request comment.
+5. **Record.** The owner records the revenue share. History and an overview show what happened.
 
-### Steps
+![Business process](docs/images/launchproof-process.png)
 
-In the commands below, `OWNER` is the owner of this repository and `SHA` the commit you want to use.
+## Where a person decides
 
-1. In this repository, open **Settings → Actions → General → Access** and allow your other repositories to use it.
-2. In your Terraform repository, copy [action/examples/launchproof.toml](action/examples/launchproof.toml) to `.launchproof.toml` and fill in your deal. Leave out `revenue_id` for now.
-3. Copy the workflow files you need from [action/examples](action/examples) to `.github/workflows/`. Start with `launchproof.yml`, `launchproof-setup.yml`, `launchproof-deploy.yml`, `launchproof-approve.yml` and `launchproof-override.yml`.
-4. In the copied files, replace `YOUR-ORG` with `OWNER` and `COMMIT-SHA` with `SHA`. If you renamed this repository, replace `launchproof-test` too. Set your Terraform folder and workspace, and add your state settings to `terraform init` if it needs them.
-5. Create the AWS roles and add the repository variables. [action/README.md](action/README.md) lists what each role needs.
-6. Merge the files from steps 2 to 4 into your main branch. GitHub can only run a workflow by hand once it is there.
-7. Run **LaunchProof setup** and merge the change it makes. It adds the revenue ID.
-8. Add that ID to your Terraform as the `aws-apn-id` tag, and open a pull request. The check should be green.
+| Decision | Who | How |
+|---|---|---|
+| Merge | Engineer | Pull request |
+| Let a failed check pass | Approver | `/launchproof override CODE reason` |
+| Move the deal to Launched, reject or correct | Deal owner | `/launchproof approve CODE`, `reject` or `correct` |
+| Record the revenue share | Deal owner | `/launchproof share` |
+| Create a revenue ID | Partner team | Run the setup job |
 
-To try it, open a pull request that removes the tag. The check should turn red.
+## AWS services used
 
-Diagrams: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+| Service | Calls | Used for |
+|---|---|---|
+| Partner Central agent MCP server | `sendMessage`, `getSession` | Propose and make the Launched update |
+| Partner Central Selling API | `GetOpportunity`, `ListOpportunities`, `GetAwsOpportunitySummary` | Read deals and confirm the stage |
+| Partner Central Revenue Measurement API | Revenue attributions and their monthly allocations | Revenue ID and revenue share |
+| Resource Groups Tagging API | `GetResources` | Confirm the live tags |
+| Amazon S3, Amazon EventBridge | | Records, and noticing deal changes |
+| Amazon Bedrock (optional) | Claude | Explain a failed check in plain words |
 
-## Who can change LaunchProof
+![Architecture](docs/images/launchproof-architecture.png)
 
-This repository is private. Only authorised people get write access to it, so only they can change the tool.
+## Try it without AWS
 
-In your Terraform repository, LaunchProof catches mistakes. It does not stop someone with write access there who changes the workflow files on purpose, because a pull request runs its own copy of the check. Give write access only to people you trust, and review every change to `.github/workflows/`.
+With Python 3.12:
 
-## Blocking the merge
+```bash
+cd action
+python3 -m launchproof --value ra-abc123def4567 < tests/fixtures/removed.json
+```
 
-LaunchProof turns the check red when the tag is missing. Whether GitHub then stops the merge depends on the repository and your GitHub plan.
+It prints **FAIL** with two missing tags, which is the expected result for that sample.
 
-| Repository and plan | Can a red check block the merge? |
-|---|:-:|
-| Private repository, GitHub Free | ❌ |
-| Public repository, GitHub Free | ✅ |
-| Private repository, GitHub Pro or Team | ✅ |
+## Tests
 
-**Private repository on GitHub Free:** the check fails and the comment says the merge is blocked, but **you can still merge the pull request**. GitHub doesn't enforce branch rules here, so don't merge a red pull request.
+```bash
+cd action
+python3 -m pip install pytest -r requirements.txt -r requirements-explain.txt
+python3 -m pytest -q
+```
 
-**Private repository on GitHub Pro or Team:** add this rule, and a pull request can't be merged until the check passes.
+477 tests run without an AWS account.
 
-1. Open **Settings → Rules → Rulesets → New ruleset → New branch ruleset**.
-2. Set **Enforcement status** to **Active**, and leave the **Bypass list** empty.
-3. Under **Target branches**, choose **Add target → Include default branch**.
-4. Turn on **Require a pull request before merging**.
-5. Turn on **Require status checks to pass**, and add `LaunchProof`.
-6. Click **Create**.
+## Limits
 
-If `LaunchProof` isn't listed, open a pull request first so the check runs once.
+- Starts on **Sandbox** practice deals. Real deals are a setting that has not been tried yet.
+- Checks the `hashicorp/aws` and `hashicorp/awscc` providers only.
+- Disks, ECS tasks and values known only after deploy give a warning, not a block.
+- The check runs the pull request's own copy of the workflow, so someone with write access could change it. Review every change to `.github/`.
+- A private repository on GitHub Free can't require the check, so there it can't block a merge.
+
+More in [action/README.md](action/README.md).
+
+## Real deals
+
+LaunchProof works on Partner Central's **Sandbox** unless you set the `LAUNCHPROOF_CATALOG` variable to `live`. In live, an approval changes a real deal. **Live has not been tested.** Before using it:
+
+- Your product has an AWS Marketplace listing.
+- The client agrees to carry your `aws-apn-id` tag on their resources.
+- You have confirmed the exact tag value format with AWS.
+- You use a separate records bucket, so practice and real history don't mix.
+- The AWS stacks are updated with `Catalog` set to `AWS`.
+
+## Marketplace agreement
+
+The approval request shows the Marketplace offer linked to the deal, and whether this customer's account has an agreement for it. It only informs the deal owner and never blocks. To name an offer that isn't linked, add `marketplace_offer_id` to the deal in `.launchproof.toml`.
+
+AWS Marketplace has no test copy, so this reads your real agreements even for a Sandbox deal. On a client role stack it is off until you set `ReadAgreements` to `yes`. In a public repository, everyone can see the offer and agreement IDs in the comment.
+
+## Install
+
+Two short workflow files and one AWS stack per account: see [docs/INSTALL.md](docs/INSTALL.md). All diagrams, including how the check decides and how AWS access works, are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## About this repository
+
+This repository holds the tool only. Your Terraform and deal details stay in your own repository, which calls LaunchProof from its workflows. It has no infrastructure of its own.
+
+Anyone can read and copy this repository. Only approved collaborators can change it.
+
+## License
+
+[MIT](LICENSE)

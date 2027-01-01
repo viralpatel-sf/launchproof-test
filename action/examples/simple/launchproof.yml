@@ -1,0 +1,35 @@
+# Copy to .github/workflows/launchproof.yml and replace COMMIT-SHA. Keep the name.
+name: LaunchProof
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+    # paths: ["infra/**"] # deploy only when Terraform changes
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      command:
+        description: What to run
+        type: choice
+        options: [setup, history, report]
+        default: history
+      workspace:
+        description: Workspace name from .launchproof.toml
+        default: default
+
+# The most any job may use. Each job inside takes only what it needs.
+permissions:
+  contents: write # setup pushes a branch
+  pull-requests: write
+  id-token: write
+  actions: write # override repeats the check
+
+jobs:
+  launchproof:
+    uses: viralpatel-sf/launchproof-test/.github/workflows/client.yml@COMMIT-SHA
+    with:
+      command: ${{ inputs.command }}
+      workspace: ${{ inputs.workspace || 'default' }}
+      # terraform-directory: infra

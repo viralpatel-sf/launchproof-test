@@ -446,7 +446,7 @@ def test_template_permissions_are_narrow():
     for s in approval:
         assert "*" not in "".join(actions(s))
         if actions(s)[0].startswith("partnercentral"):
-            assert s["Condition"]["StringEquals"] == {"partnercentral:Catalog": "Sandbox"}
+            assert s["Condition"]["StringEquals"] == {"partnercentral:Catalog": {"Ref": "Catalog"}}  # Sandbox by default
     given = {a.split(":")[1] for s in approval for a in actions(s)}
     assert given >= {"GetOpportunity", "UpdateOpportunity", "UseSession", "GetObject", "PutObject", "ListBucket",
                      "CreateRevenueAttribution", "ListRevenueAttributions", "ListRevenueAttributionAllocations", "GetRevenueAttribution",

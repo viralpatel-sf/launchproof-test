@@ -46,7 +46,7 @@ The person, reason and time appear on the pull request, and in the records bucke
 
 ## Set up the launch job
 
-After a deploy, LaunchProof reads the live tags back, asks the Partner Central agent to propose moving the deal to Launched, and posts the proposal on the merged pull request. Nothing changes until the deal owner replies. **It uses the Sandbox catalog only.**
+After a deploy, LaunchProof reads the live tags back, asks the Partner Central agent to propose moving the deal to Launched, and posts the proposal on the merged pull request. Nothing changes until the deal owner replies. **It uses the Sandbox catalog unless the `LAUNCHPROOF_CATALOG` variable is `live`** (see [Real deals](../README.md#real-deals)).
 
 ```
 /launchproof approve CODE
@@ -220,6 +220,6 @@ If your repository is not the one named in the two stack templates, change their
 4. Run the **Sandbox test** workflow with `create launch test deal`.
 5. In `.launchproof.toml`, set `opportunity_id` to that deal, `customer_account_id` to the test account's ID and `deal_owner` to your GitHub username. Delete the `revenue_id` line, then merge this change.
 6. Run the **LaunchProof setup** workflow to create the revenue ID, and merge the change it makes.
-7. Open a pull request that sets the `aws-apn-id` tag to that revenue ID. In this repository it is in `infra/main.tf`. In another one, use [the test queue](examples/launch-test/main.tf). Merge it, then reply to LaunchProof's comments.
+7. Open a pull request that sets the `aws-apn-id` tag to that revenue ID. Use your own Terraform, or [the test queue](examples/launch-test/main.tf). Merge it, then reply to LaunchProof's comments.
 
 Both stacks keep nothing expensive running. Empty the buckets before you delete the stacks.

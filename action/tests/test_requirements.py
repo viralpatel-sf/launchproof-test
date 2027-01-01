@@ -114,7 +114,8 @@ def test_event_rule_matches_only_sandbox_deals():
     data = json.loads((ROOT / "aws" / "opportunity-events.json").read_text())
     rule = data["Resources"]["OpportunityChanged"]["Properties"]
     assert rule["EventPattern"]["source"] == ["aws.partnercentral-selling"]
-    assert rule["EventPattern"]["detail"] == {"catalog": ["Sandbox"]}
+    assert rule["EventPattern"]["detail"] == {"catalog": [{"Ref": "Catalog"}]}
+    assert data["Parameters"]["Catalog"]["Default"] == "Sandbox"
     assert data["Parameters"]["GitHubToken"]["NoEcho"] is True
     assert "launchproof-watch.yml/dispatches" in json.dumps(data) and json.loads(rule["Targets"][0]["Input"]) == {"ref": "main"}
     assert "workflow_dispatch" in (ROOT / "examples" / "launchproof-watch.yml").read_text()

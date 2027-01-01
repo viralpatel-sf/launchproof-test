@@ -1,4 +1,4 @@
-"""Reads the deal from Partner Central for the pull request check (F3, F10). Read only, Sandbox only (N1).
+"""Reads the deal from Partner Central for the pull request check (F3, F10). Read only (N1).
 
 Nothing here changes pass or fail. If Partner Central is down, the comment says
 the deal details are unavailable and the tag check still counts (N7).
@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
-from .agent import CATALOG
+from .agent import catalog
 from .config import Deal
 
 
@@ -33,7 +33,7 @@ def client() -> Any:
 
 
 def look_up(deal: Deal, selling: Any) -> Lookup:
-    found = selling.get_opportunity(Catalog=CATALOG, Identifier=deal.opportunity_id)
+    found = selling.get_opportunity(Catalog=catalog(), Identifier=deal.opportunity_id)
     account = ((found.get("Customer") or {}).get("Account") or {}).get("AwsAccountId")
     if not account:
         problem = "Partner Central has no customer AWS account ID for this deal. Add it there."

@@ -2,6 +2,12 @@
   "AWSTemplateFormatVersion": "2010-09-09",
   "Description": "LaunchProof: tells GitHub when a Partner Central sandbox deal changes. Create it in the partner account, in us-east-1.",
   "Parameters": {
+    "Catalog": {
+      "Type": "String",
+      "AllowedValues": ["Sandbox", "AWS"],
+      "Default": "Sandbox",
+      "Description": "Partner Central deals these roles may touch. Sandbox is practice data; AWS is real deals"
+    },
     "Repository": {
       "Type": "String",
       "Default": "himanshuSeaflux/launchproof-test",
@@ -102,7 +108,7 @@
     "OpportunityChanged": {
       "Type": "AWS::Events::Rule",
       "Properties": {
-        "Description": "Sandbox deals only",
+        "Description": "Deals in the chosen catalog only",
         "State": "ENABLED",
         "EventPattern": {
           "source": [
@@ -113,7 +119,7 @@
           ],
           "detail": {
             "catalog": [
-              "Sandbox"
+              {"Ref": "Catalog"}
             ]
           }
         },
